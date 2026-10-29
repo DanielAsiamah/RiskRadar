@@ -1,3 +1,5 @@
+import { haversineDistanceMetres } from './live-incidents/deduplication.mjs';
+
 function validScore(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
 }
@@ -39,4 +41,44 @@ export function requireRouteCrimeRecords(value) {
     throw Object.assign(new Error('Route crime data is unavailable or malformed.'), { statusCode: 502 });
   }
   return value;
+}
+
+export function createRouteCrimeLoader({
+  loadRecords, requiredRadiusMetres = 900, sourceRadiusMetres = 1600,
+  ttlMs = 60_000, maxEntries = 24, now = Date.now,
+}) {
+  if (typeof loadRecords !== 'function' || !Number.isFinite(requiredRadiusMetres) || requiredRadiusMetres <= 0
+    || !Number.isFinite(sourceRadiusMetres) || sourceRadiusMetres < requiredRadiusMetres
+    || !Number.isFinite(ttlMs) || ttlMs <= 0 || !Number.isInteger(maxEntries) || maxEntries < 1 || maxEntries > 100) {
+    throw new TypeError('Route crime sharing requires a bounded source and complete context coverage.');
+  }
+  let entries = [];
+  return async (latitude, longitude) => {
+    if (!validCoordinate(latitude, 90) || !validCoordinate(longitude, 180)) throw new TypeError('Invalid route coordinates.');
+    const point = { latitude: Number(latitude), longitude: Number(longitude) };
+    entries = entries.filter((entry) => entry.pending || entry.expiresAt > now());
+    // Police.uk supplies a one-mile circle. Keep a small margin and share only
+    // when the requested point's entire analysis circle is contained inside it.
+    const covered = entries.find((entry) => haversineDistanceMetres(entry.point, point)
+      + requiredRadiusMetres <= sourceRadiusMetres);
+    if (covered) return covered.promise;
+    if (entries.length >= maxEntries) {
+      const completed = entries.findIndex((entry) => !entry.pending);
+      if (completed < 0) throw Object.assign(new Error('Route crime requests are busy. Please retry.'), { statusCode: 503 });
+      entries.splice(completed, 1);
+    }
+    const entry = { point, pending: true, expiresAt: 0, promise: null };
+    entries.push(entry);
+    entry.promise = Promise.resolve().then(() => loadRecords(point.latitude, point.longitude))
+      .then(requireRouteCrimeRecords)
+      .then((records) => {
+        entry.pending = false;
+        entry.expiresAt = now() + ttlMs;
+        return records;
+      }, (error) => {
+        entries = entries.filter((candidate) => candidate !== entry);
+        throw error;
+      });
+    return entry.promise;
+  };
 }

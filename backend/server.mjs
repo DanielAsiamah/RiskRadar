@@ -30,7 +30,7 @@ import { createMembershipRouteHandler } from './membership/routes.mjs';
 import { createWatchlistStore } from './membership/watchlist-store.mjs';
 import { createRouteGuardRouteHandler } from './route-guard.mjs';
 import { createRouteGuardAccess } from './route-guard-access.mjs';
-import { createRoutePointAnalyzer, requireRouteCrimeRecords } from './route-analysis.mjs';
+import { createRouteCrimeLoader, createRoutePointAnalyzer, requireRouteCrimeRecords } from './route-analysis.mjs';
 import { createLiveIncidentIngestionService } from './live-incidents/ingestion-service.mjs';
 import { createMemoryLiveIncidentStore } from './live-incidents/memory-store.mjs';
 import { calculateLiveRisk } from './live-incidents/risk-overlay.mjs';
@@ -113,8 +113,12 @@ const liveIncidentIngestion = createLiveIncidentIngestionService({
   store: liveIncidentStore,
   adapters: liveIncidentAdapters,
 });
+const loadRouteCrimeRecords = createRouteCrimeLoader({
+  requiredRadiusMetres: CONTEXT_RADIUS_METERS,
+  loadRecords: (latitude, longitude) => fetchStreetCrimesAtPoint(latitude, longitude, '', { requireAvailable: true }),
+});
 const analyzeRoutePoint = createRoutePointAnalyzer({
-  loadCrimeData: (latitude, longitude) => fetchCrimeData(latitude, longitude, { requireAvailable: true }),
+  loadCrimeData: async (latitude, longitude) => buildPointCrimeData(await loadRouteCrimeRecords(latitude, longitude), latitude, longitude),
 });
 const liveIncidentRoutes = createLiveIncidentRouteHandler({
   store: liveIncidentStore,
@@ -3262,6 +3266,10 @@ function buildPointComparisonSummary(results) {
 
 async function fetchCrimeData(latitude, longitude, { requireAvailable = false } = {}) {
   const safeCrimes = await fetchStreetCrimesAtPoint(latitude, longitude, '', { requireAvailable });
+  return buildPointCrimeData(safeCrimes, latitude, longitude);
+}
+
+function buildPointCrimeData(safeCrimes, latitude, longitude) {
   const postcodeCrimes = filterCrimesByRadius(safeCrimes, latitude, longitude, POSTCODE_RADIUS_METERS);
   const contextCrimes = filterCrimesByRadius(safeCrimes, latitude, longitude, CONTEXT_RADIUS_METERS);
   const evaluationDate = new Date().toISOString();
