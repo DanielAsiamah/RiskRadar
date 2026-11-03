@@ -282,3 +282,177 @@ export function distanceToGeometryMetres(pointValue, geometryValue) {
   if (insideOuterRing && !insideHole) return 0;
   return Math.min(...geometry.coordinates.map((ring) => distanceToLineMetres(point, ring)));
 }
+
+const MAX_ROUTE_POINTS = 5_000;
+const MAX_ROUTE_GEOMETRY_COMPARISONS = 1_000_000;
+
+function normalizeRoute(routePoints) {
+  if (!Array.isArray(routePoints) || routePoints.length < 2) {
+    throw new TypeError('routePoints must contain at least two points');
+  }
+  if (routePoints.length > MAX_ROUTE_POINTS) {
+    throw new RangeError('routePoints cannot contain more than 5,000 points');
+  }
+  return routePoints.map((point, index) => {
+    try { return normalizeQueryPoint(point); } catch {
+      throw new TypeError(`routePoints[${index}] must contain finite latitude and longitude`);
+    }
+  });
+}
+
+function projectedCoordinate(coordinate, origin, referenceLatitude) {
+  return {
+    x: toRadians(coordinate[0] - origin[0]) * Math.cos(referenceLatitude) * EARTH_RADIUS_METRES,
+    y: toRadians(coordinate[1] - origin[1]) * EARTH_RADIUS_METRES,
+  };
+}
+
+function pointToSegment(point, start, end) {
+  const deltaX = end.x - start.x;
+  const deltaY = end.y - start.y;
+  const lengthSquared = deltaX ** 2 + deltaY ** 2;
+  const t = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1,
+    ((point.x - start.x) * deltaX + (point.y - start.y) * deltaY) / lengthSquared));
+  return { t, distance: Math.hypot(point.x - (start.x + t * deltaX), point.y - (start.y + t * deltaY)) };
+}
+
+function closestPointToRouteSegment(routeStart, routeEnd, coordinate) {
+  const referenceLatitude = toRadians((routeStart[1] + routeEnd[1] + coordinate[1]) / 3);
+  const origin = routeStart;
+  const start = { x: 0, y: 0 };
+  const end = projectedCoordinate(routeEnd, origin, referenceLatitude);
+  const point = projectedCoordinate(coordinate, origin, referenceLatitude);
+  const result = pointToSegment(point, start, end);
+  return { routeT: result.t, distance: result.distance };
+}
+
+function cross(left, right) {
+  return left.x * right.y - left.y * right.x;
+}
+
+function closestRouteToGeometrySegment(routeStart, routeEnd, geometryStart, geometryEnd) {
+  const referenceLatitude = toRadians((routeStart[1] + routeEnd[1] + geometryStart[1] + geometryEnd[1]) / 4);
+  const origin = routeStart;
+  const a = { x: 0, y: 0 };
+  const b = projectedCoordinate(routeEnd, origin, referenceLatitude);
+  const c = projectedCoordinate(geometryStart, origin, referenceLatitude);
+  const d = projectedCoordinate(geometryEnd, origin, referenceLatitude);
+  const routeDelta = { x: b.x - a.x, y: b.y - a.y };
+  const geometryDelta = { x: d.x - c.x, y: d.y - c.y };
+  const denominator = cross(routeDelta, geometryDelta);
+  if (Math.abs(denominator) > 1e-9) {
+    const offset = { x: c.x - a.x, y: c.y - a.y };
+    const routeT = cross(offset, geometryDelta) / denominator;
+    const geometryT = cross(offset, routeDelta) / denominator;
+    if (routeT >= 0 && routeT <= 1 && geometryT >= 0 && geometryT <= 1) {
+      return { routeT, distance: 0 };
+    }
+  }
+
+  const candidates = [
+    { ...pointToSegment(c, a, b), endpoint: 'geometry' },
+    { ...pointToSegment(d, a, b), endpoint: 'geometry' },
+    { ...pointToSegment(a, c, d), endpoint: 'route-start' },
+    { ...pointToSegment(b, c, d), endpoint: 'route-end' },
+  ].map((candidate) => ({
+    routeT: candidate.endpoint === 'route-start' ? 0 : candidate.endpoint === 'route-end' ? 1 : candidate.t,
+    distance: candidate.distance,
+  }));
+  return candidates.sort((left, right) => left.distance - right.distance || left.routeT - right.routeT)[0];
+}
+
+function geometrySegments(geometry) {
+  if (geometry.type === 'LineString') return [geometry.coordinates];
+  if (geometry.type === 'Polygon') return geometry.coordinates;
+  if (geometry.type === 'MultiPolygon') return geometry.coordinates.flat();
+  return [];
+}
+
+function pointInsideGeometry(point, geometry) {
+  const insidePolygon = (polygon) => pointInsideRing(point, polygon[0])
+    && !polygon.slice(1).some((ring) => pointInsideRing(point, ring));
+  if (geometry.type === 'Polygon') return insidePolygon(geometry.coordinates);
+  if (geometry.type === 'MultiPolygon') return geometry.coordinates.some(insidePolygon);
+  return false;
+}
+
+function routeCoordinateAt(start, end, t) {
+  return {
+    longitude: start[0] + (end[0] - start[0]) * t,
+    latitude: start[1] + (end[1] - start[1]) * t,
+  };
+}
+
+export function impactOfGeometryOnRoute(routePointsValue, geometryValue, affectedRadiusMetres) {
+  if (typeof affectedRadiusMetres !== 'number' || !Number.isFinite(affectedRadiusMetres)
+    || affectedRadiusMetres <= 0 || affectedRadiusMetres > 100_000) {
+    throw new RangeError('affectedRadiusMetres must be a finite positive number no greater than 100,000');
+  }
+  const route = normalizeRoute(routePointsValue);
+  const geometry = normalizeGeoJsonGeometry(geometryValue);
+  const routeCoordinates = route.map((point) => [point.longitude, point.latitude]);
+  const segmentLengths = route.slice(0, -1).map((point, index) => haversineDistanceMetres(point, route[index + 1]));
+  const cumulative = [0];
+  for (const length of segmentLengths) cumulative.push(cumulative.at(-1) + length);
+  const lines = geometrySegments(geometry);
+  const geometrySegmentCount = lines.reduce((sum, line) => sum + Math.max(0, line.length - 1), 0);
+  const comparisons = (route.length - 1) * Math.max(1, geometrySegmentCount);
+  if (comparisons > MAX_ROUTE_GEOMETRY_COMPARISONS) {
+    throw new RangeError(`route and incident geometry cannot require more than ${MAX_ROUTE_GEOMETRY_COMPARISONS.toLocaleString('en-GB')} segment comparisons`);
+  }
+  let nearest = { distance: Number.POSITIVE_INFINITY, along: 0 };
+  let entry = Number.POSITIVE_INFINITY;
+  let exit = Number.NEGATIVE_INFINITY;
+  for (let routeIndex = 0; routeIndex < route.length - 1; routeIndex += 1) {
+    const start = routeCoordinates[routeIndex];
+    const end = routeCoordinates[routeIndex + 1];
+    const length = segmentLengths[routeIndex];
+    const probes = [];
+    if (geometry.type === 'Point') {
+      probes.push(closestPointToRouteSegment(start, end, geometry.coordinates));
+    } else {
+      for (const line of lines) {
+        for (let geometryIndex = 0; geometryIndex < line.length - 1; geometryIndex += 1) {
+          probes.push(closestRouteToGeometrySegment(start, end, line[geometryIndex], line[geometryIndex + 1]));
+        }
+      }
+    }
+
+    const ranges = [];
+    for (const probe of probes) {
+      const along = cumulative[routeIndex] + probe.routeT * length;
+      if (probe.distance < nearest.distance || probe.distance === nearest.distance && along < nearest.along) {
+        nearest = { distance: probe.distance, along };
+      }
+      if (probe.distance <= affectedRadiusMetres) {
+        const halfSpan = length === 0 ? 0 : Math.sqrt(Math.max(0,
+          affectedRadiusMetres ** 2 - probe.distance ** 2)) / length;
+        ranges.push([Math.max(0, probe.routeT - halfSpan), Math.min(1, probe.routeT + halfSpan)]);
+      }
+    }
+
+    if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
+      const breakpoints = [0, 1, ...probes.filter((probe) => probe.distance < 0.001).map((probe) => probe.routeT)]
+        .sort((left, right) => left - right);
+      for (let index = 0; index < breakpoints.length - 1; index += 1) {
+        const from = breakpoints[index];
+        const to = breakpoints[index + 1];
+        const midpoint = routeCoordinateAt(start, end, (from + to) / 2);
+        if (pointInsideGeometry(midpoint, geometry)) ranges.push([from, to]);
+      }
+    }
+
+    for (const [from, to] of ranges) {
+      entry = Math.min(entry, cumulative[routeIndex] + from * length);
+      exit = Math.max(exit, cumulative[routeIndex] + to * length);
+    }
+  }
+  if (!Number.isFinite(entry) || nearest.distance > affectedRadiusMetres) return null;
+  return Object.freeze({
+    distanceToRouteMetres: Math.round(nearest.distance),
+    entryAlongMetres: Math.round(entry),
+    closestAlongMetres: Math.round(nearest.along),
+    exitAlongMetres: Math.round(exit),
+    routeLengthMetres: Math.round(cumulative.at(-1)),
+  });
+}
