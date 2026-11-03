@@ -2,6 +2,7 @@ import { createRouteProviderQueue } from './route-provider-queue.mjs';
 import { createRouteGuardAccess, RouteGuardAccessError } from './route-guard-access.mjs';
 
 const PRO_MONTHLY_ROUTE_SCANS = 100;
+const MAX_ROUTE_POINTS = 5000;
 const SUPPORTED_TRAVEL_MODES = new Set(['walking', 'driving', 'transit']);
 const RISK_DISCLAIMER = 'Route Guard provides generated planning estimates for area intelligence, not guaranteed safety, live routing, or incident avoidance.';
 const FREE_ROUTE_DISCLAIMER = 'Route Guard provides current area intelligence from free public map sources and RiskRadar data. It is not an emergency service and does not guarantee that a place or route is safe.';
@@ -156,6 +157,11 @@ function buildHotzoneSections(samples) {
 }
 
 function normalizePoint(value, field) {
+  const numeric = (coordinate) => typeof coordinate === 'number'
+    || typeof coordinate === 'string' && coordinate.trim() !== '';
+  if (!numeric(value?.latitude) || !numeric(value?.longitude)) {
+    throw new RouteGuardError(`${field} must include valid latitude and longitude.`, 502, 'ROUTE_PROVIDER_BAD_RESPONSE');
+  }
   const latitude = Number(value?.latitude);
   const longitude = Number(value?.longitude);
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)
@@ -165,13 +171,16 @@ function normalizePoint(value, field) {
   return { latitude: round(latitude), longitude: round(longitude) };
 }
 
-function downsampleRoutePoints(points, maximum = 80) {
-  const normalized = points.map((point, index) => ({ ...normalizePoint(point, `routePoints[${index}]`) }));
-  if (normalized.length <= maximum) return normalized;
-  return Array.from({ length: maximum }, (_, index) => {
-    const sourceIndex = Math.round((index / (maximum - 1)) * (normalized.length - 1));
-    return normalized[sourceIndex];
-  });
+function normalizeRoutePoints(points) {
+  if (!Array.isArray(points) || points.length < 2) {
+    throw new RouteGuardError('The free route provider did not return a usable route shape.', 502, 'ROUTE_PROVIDER_BAD_RESPONSE');
+  }
+  if (points.length > MAX_ROUTE_POINTS) {
+    throw new RouteGuardError('This route is too detailed to monitor accurately in one session. Please split it into shorter journeys.',
+      422, 'ROUTE_GEOMETRY_TOO_LARGE');
+  }
+  // Keep provider bends for GPS projection; historical samples are a separate limit.
+  return points.map((point, index) => normalizePoint(point, `routePoints[${index}]`));
 }
 
 function selectRiskSamplePoints(routePoints, maximum = 12) {
@@ -303,10 +312,9 @@ export async function fetchFreeOsmRoute({ startPoint, destinationPoint, routingP
     routingMode: profile,
     distanceMetres: Number(route.distance),
     durationSeconds: Number(route.duration),
-    routePoints: coordinatesList.map((coordinate) => ({
-      latitude: Number(coordinate?.[1]),
-      longitude: Number(coordinate?.[0]),
-    })),
+    routePoints: normalizeRoutePoints(coordinatesList.map((coordinate) => ({
+      latitude: coordinate?.[1], longitude: coordinate?.[0],
+    }))),
     attribution: 'OpenStreetMap contributors; OSRM',
   };
 }
@@ -418,10 +426,7 @@ export async function createFreeRouteGuardScan(input, {
     travelMode: validated.travelMode,
     routingProfile,
   });
-  const routePoints = downsampleRoutePoints(route.routePoints || []);
-  if (routePoints.length < 2) {
-    throw new RouteGuardError('The free route provider returned too few route points.', 502, 'ROUTE_PROVIDER_BAD_RESPONSE');
-  }
+  const routePoints = normalizeRoutePoints(route.routePoints);
   const riskPoints = selectRiskSamplePoints(routePoints);
   const sampledRiskScores = await Promise.all(riskPoints.map(async (point, index) => {
     let risk;

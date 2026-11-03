@@ -31,6 +31,20 @@ test('round-trips a bounded real route session and starts with a fresh risk chec
   assert.equal(state.enabled, true);
 });
 
+test('retains a detailed provider path in saved journeys and rejects larger shapes', () => {
+  const detailed = { ...route, routePoints: Array.from({ length: 5000 }, (_, index) => ({
+    index, label: `Route point ${index + 1}`, latitude: 51 + index / 1_000_000, longitude: -1,
+  })) };
+  const state = createRouteBackgroundState(detailed, 'detailed-route', 1000);
+  assert.deepEqual(parseRouteBackgroundState(JSON.stringify(state))?.route.routePoints, detailed.routePoints);
+  assert.equal(parseRouteBackgroundState(JSON.stringify({ ...state,
+    route: { ...detailed, routePoints: [...detailed.routePoints, detailed.routePoints[0]] },
+  })), null);
+  assert.equal(parseRouteBackgroundState(JSON.stringify({ ...state,
+    route: { ...detailed, start: 'x'.repeat(2_000_000) },
+  })), null);
+});
+
 test('restored incident alert links reject unsafe protocols without losing the journey', () => {
   const state = createRouteBackgroundState(route, 'session-1', 1000);
   const lastAlert = { key: 'incident:flood-1:1:4', title: 'Flood warning ahead', body: 'Official report',

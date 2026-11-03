@@ -32,7 +32,7 @@ export function createRouteBackgroundState(route: RouteGuardScan, sessionId: str
 
 export function parseRouteBackgroundState(raw: string | null): RouteBackgroundState | null {
   try {
-    if (!raw || raw.length > 500_000) return null;
+    if (!raw || raw.length > 2_000_000) return null;
     const value = JSON.parse(raw);
     const route = value?.route;
     const point = (item: any) => item && Number.isFinite(item.latitude) && Math.abs(item.latitude) <= 90
@@ -44,7 +44,7 @@ export function parseRouteBackgroundState(raw: string | null): RouteBackgroundSt
       || !Number.isFinite(value.expiresAt) || !Number.isFinite(value.lastRefreshAt)
       || !Array.isArray(value.alertedKeys) || value.alertedKeys.length > 100 || !value.alertedKeys.every((key: unknown) => typeof key === 'string')
       || route?.provider !== 'free-osm' || typeof route.start !== 'string' || typeof route.destination !== 'string'
-      || !Array.isArray(route.routePoints) || route.routePoints.length < 2 || route.routePoints.length > 500 || !route.routePoints.every(point)
+      || !Array.isArray(route.routePoints) || route.routePoints.length < 2 || route.routePoints.length > 5000 || !route.routePoints.every(point)
       || !Array.isArray(route.sampledRiskScores) || route.sampledRiskScores.length < 1 || route.sampledRiskScores.length > 12
       || !route.sampledRiskScores.every((sample: any) => point(sample) && reading(sample.score, sample.riskLevel)
         && Number.isInteger(sample.pointIndex) && sample.pointIndex >= 0 && typeof sample.basis === 'string'

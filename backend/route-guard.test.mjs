@@ -11,6 +11,45 @@ const request = {
   routeScansUsed: 12,
 };
 
+function scanWithPoints(routePoints, sampleRisk) {
+  return createFreeRouteGuardScan(request, {
+    geocodeLocation: async () => ({ latitude: 51.5, longitude: -0.1 }),
+    fetchRoute: async () => ({ routePoints, distanceMetres: 4000, durationSeconds: 3000 }),
+    sampleRisk,
+  });
+}
+
+test('retains provider bends beyond eighty points while keeping historical sampling bounded', async () => {
+  const points = Array.from({ length: 201 }, (_, index) => ({
+    latitude: index === 1 ? 51.52 : 51.5,
+    longitude: Number((-0.1 + index * 0.0002).toFixed(6)),
+  }));
+  let samples = 0;
+  const scan = await scanWithPoints(points, async () => { samples += 1; return { score: 20 }; });
+  assert.deepEqual(scan.routePoints.map(({ latitude, longitude }) => ({ latitude, longitude })), points);
+  assert.equal(scan.routePoints[1].latitude, 51.52);
+  assert.equal(scan.sampledRiskScores.length, 12);
+  assert.equal(samples, 12);
+});
+
+test('rejects overly detailed provider geometry before requesting historical risk', async () => {
+  let samples = 0;
+  await assert.rejects(scanWithPoints(Array.from({ length: 5001 }, () => ({ latitude: 51.5, longitude: -0.1 })),
+    async () => { samples += 1; return { score: 20 }; }),
+  (error) => error instanceof RouteGuardError && error.code === 'ROUTE_GEOMETRY_TOO_LARGE');
+  assert.equal(samples, 0);
+});
+
+test('rejects malformed provider coordinates rather than coercing them to a different location', async () => {
+  let samples = 0;
+  for (const latitude of [null, '', true, [51.5]]) {
+    await assert.rejects(scanWithPoints([{ latitude, longitude: -0.1 }, { latitude: 51.6, longitude: -0.1 }],
+      async () => { samples += 1; return { score: 20 }; }),
+    (error) => error instanceof RouteGuardError && error.code === 'ROUTE_PROVIDER_BAD_RESPONSE');
+  }
+  assert.equal(samples, 0);
+});
+
 test('sends walking and driving to their distinct routing services', async (t) => {
   const requested = [];
   t.mock.method(globalThis, 'fetch', async (input) => {
@@ -32,6 +71,16 @@ test('sends walking and driving to their distinct routing services', async (t) =
   assert.equal(requested[0].origin, 'https://routing.openstreetmap.de');
   assert.equal(requested[0].pathname, '/routed-foot/route/v1/foot/-0.1147,51.5033;-0.0865,51.5053');
   assert.equal(requested[1].pathname, '/routed-car/route/v1/driving/-0.1147,51.5033;-0.0865,51.5053');
+});
+
+test('rejects malformed coordinates in the actual routing response before numeric coercion', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ routes: [{
+    distance: 2000, duration: 1500,
+    geometry: { coordinates: [[-0.1147, 51.5033], [null, 51.5053]] },
+  }] }), { status: 200 }));
+  await assert.rejects(fetchFreeOsmRoute({ startPoint: { latitude: 51.5033, longitude: -0.1147 },
+    destinationPoint: { latitude: 51.5053, longitude: -0.0865 }, routingProfile: 'foot' }),
+  (error) => error instanceof RouteGuardError && error.code === 'ROUTE_PROVIDER_BAD_RESPONSE');
 });
 
 test('builds a deterministic mock route scan without a Google request', () => {
