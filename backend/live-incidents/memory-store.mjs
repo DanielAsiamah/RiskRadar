@@ -169,13 +169,26 @@ export function createMemoryLiveIncidentStore({ sourceDefinitions = [], now = ()
       return { created: !existing, incident: clone(nextIncident), version: clone(version), outbox: clone(outbox) };
     },
 
-    async touchIncident({ incidentId, lastObservedAt, sourceUpdatedAt, at = isoNow(now) }) {
+    async touchIncident({ incidentId, lastObservedAt, sourceUpdatedAt, expiresAt,
+      expectedObservationId, primarySourceObservationId, at = isoNow(now) }) {
       const existing = incidents.get(incidentId);
       if (!existing) return { touched: false, incident: null };
       assertTimestamp(lastObservedAt, 'lastObservedAt');
       assertTimestamp(sourceUpdatedAt, 'sourceUpdatedAt');
       assertTimestamp(at, 'at');
-      const next = { ...existing, lastObservedAt, sourceUpdatedAt, updatedAt: at };
+      if (expiresAt !== undefined) assertTimestamp(expiresAt, 'expiresAt');
+      if (primarySourceObservationId !== undefined && !observations.has(primarySourceObservationId)) {
+        throw new RangeError('Cannot confirm an incident with an unknown observation');
+      }
+      if (!['active', 'updated', 'resolving'].includes(existing.status)
+        || expectedObservationId !== undefined && existing.primarySourceObservationId !== expectedObservationId
+        || Date.parse(lastObservedAt) < Date.parse(existing.lastObservedAt)
+        || Date.parse(sourceUpdatedAt) < Date.parse(existing.sourceUpdatedAt)) {
+        return { touched: false, incident: clone(existing) };
+      }
+      const next = { ...existing, lastObservedAt, sourceUpdatedAt, updatedAt: at,
+        expiresAt: expiresAt ?? existing.expiresAt,
+        primarySourceObservationId: primarySourceObservationId ?? existing.primarySourceObservationId };
       incidents.set(incidentId, next);
       return { touched: true, incident: clone(next) };
     },

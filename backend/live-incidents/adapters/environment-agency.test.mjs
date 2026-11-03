@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { createEnvironmentAgencyAdapter } from './environment-agency.mjs';
+import { createLiveIncidentIngestionService } from '../ingestion-service.mjs';
+import { createMemoryLiveIncidentStore } from '../memory-store.mjs';
 import { LIVE_SOURCE_DEFINITIONS, createInitialSourceStates } from '../sources.mjs';
 
 const fixture = async (name) => JSON.parse(await readFile(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
@@ -87,12 +89,12 @@ test('preserves an official flood area supplied as a GeoJSON MultiPolygon', asyn
   assert.deepEqual(result.records[0].incidentDraft.geometry.coordinates[0][0][0], [-1.22, 52.78]);
 });
 
-test('uses validators from its cursor and treats 304 as a non-reconciling success', async () => {
+test('fetches a full snapshot when a restored cursor has no matching cached body', async () => {
   let request;
   const adapter = createEnvironmentAgencyAdapter({
     fetchImpl: async (input, init) => {
       request = { input, init };
-      return new Response(null, { status: 304, headers: { etag: '"latest"' } });
+      return responseFor({ items: [] }, { etag: '"latest"' });
     },
     now,
   });
@@ -100,12 +102,55 @@ test('uses validators from its cursor and treats 304 as a non-reconciling succes
     cursor: { etag: '"old"', lastModified: 'Thu, 27 Aug 2026 17:00:00 GMT' },
     runId: 'run-ea-304',
   });
-  assert.equal(request.init.headers['if-none-match'], '"old"');
-  assert.equal(request.init.headers['if-modified-since'], 'Thu, 27 Aug 2026 17:00:00 GMT');
-  assert.deepEqual(result, {
-    status: 'not-modified', fullSnapshot: false, records: [], cursor: { etag: '"latest"', lastModified: null },
-    sourceWatermark: null, httpStatus: 304, latencyMs: 0, counts: { fetched: 0, accepted: 0, rejected: 0 },
+  assert.equal(request.init.headers['if-none-match'], undefined);
+  assert.equal(request.init.headers['if-modified-since'], undefined);
+  assert.equal(result.status, 'success');
+  assert.equal(result.fullSnapshot, true);
+  assert.deepEqual(result.records, []);
+});
+
+test('a matching 304 reconfirms cached warnings without another version or absence reconciliation', async () => {
+  const floods = await fixture('environment-agency-floods.json');
+  const area = await fixture('environment-agency-area.json');
+  const polygon = await fixture('environment-agency-polygon.json');
+  let time = '2026-08-27T18:00:00.000Z';
+  const clock = () => new Date(time);
+  let listRequests = 0;
+  const adapter = createEnvironmentAgencyAdapter({ now: clock,
+    fetchImpl: async (input, init) => {
+      const path = new URL(input).pathname;
+      if (path === '/flood-monitoring/id/floods') {
+        listRequests += 1;
+        if (listRequests === 1) return responseFor(floods, { etag: '"snapshot-one"' });
+        assert.equal(init.headers['if-none-match'], '"snapshot-one"');
+        return new Response(null, { status: 304 });
+      }
+      if (path.endsWith('/polygon')) return responseFor(polygon);
+      return responseFor(area);
+    },
   });
+  const store = createMemoryLiveIncidentStore({ sourceDefinitions: LIVE_SOURCE_DEFINITIONS, now: clock });
+  const service = createLiveIncidentIngestionService({ store, adapters: [adapter], now: clock });
+  await service.run({ sourceId: adapter.id });
+  const [initial] = await store.listMatchCandidates();
+  time = '2026-08-27T18:30:00.000Z';
+  const checked = await service.run({ sourceId: adapter.id, force: true });
+  assert.equal(checked.status, 'not-modified');
+  assert.equal(checked.counts.resolved, 0);
+  const current = await store.getIncident(initial.id);
+  assert.equal(current.lastObservedAt, '2026-08-27T18:30:00.000Z');
+  assert.equal(current.expiresAt, '2026-08-27T19:15:00.000Z');
+  assert.equal((await store.listOutboxEvents()).length, 1);
+  assert.equal((await store.listPublicIncidents({ point: current.centroid, radiusKm: 1, limit: 10,
+    calculatedAt: '2026-08-27T18:50:00.000Z' })).length, 1);
+  assert.equal((await store.getSourceCursor(adapter.id)).etag, '"snapshot-one"');
+});
+
+test('an unexpected 304 without a validated snapshot cannot claim successful confirmation', async () => {
+  const adapter = createEnvironmentAgencyAdapter({ now,
+    fetchImpl: async () => new Response(null, { status: 304 }),
+  });
+  await assert.rejects(adapter.fetchChanges({ runId: 'empty-304' }), /snapshot/i);
 });
 
 test('maps severity 1 to 5, severity 2 to 4, and severity 4 to resolving', async () => {
@@ -154,6 +199,7 @@ test('keeps usable official alerts when one area lookup fails', async () => {
   });
 
   const result = await adapter.fetchChanges({ cursor: null, runId: 'run-ea-partial' });
+  assert.equal(result.fullSnapshot, false, 'A failed area lookup must not resolve its existing warning as absent');
   assert.equal(result.status, 'success');
   assert.equal(result.records.length, 1);
   assert.equal(result.records[0].incidentDraft.externalId, 'working');

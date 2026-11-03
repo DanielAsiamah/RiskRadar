@@ -51,6 +51,64 @@ test('first official snapshot creates one versioned public incident and replay i
   assert.equal(calls, 2);
 });
 
+test('a current repeated warning renews freshness without creating another version or alert event', async () => {
+  let time = nowIso;
+  let expiry = '2026-08-27T18:45:00.000Z';
+  let fail = false;
+  const { store, service } = createService(async () => {
+    if (fail) throw new Error('Provider unavailable');
+    return { status: 'success', fullSnapshot: true,
+      records: [record({ incidentDraft: { ...record().incidentDraft, expiresAt: expiry } })],
+      cursor: {}, httpStatus: 200, counts: { fetched: 1, accepted: 1, rejected: 0 } };
+  }, () => new Date(time));
+  await service.run({ sourceId: sourceDefinition.id });
+  time = '2026-08-27T18:30:00.000Z';
+  expiry = '2026-08-27T19:15:00.000Z';
+  const repeat = await service.run({ sourceId: sourceDefinition.id, force: true });
+  assert.equal(repeat.counts.unchanged, 1);
+  const [stored] = await store.listMatchCandidates();
+  assert.equal(stored.lastObservedAt, '2026-08-27T18:30:00.000Z');
+  assert.equal(stored.expiresAt, '2026-08-27T19:15:00.000Z');
+  assert.equal(stored.sourceUpdatedAt, '2026-08-27T16:09:00.000Z');
+  assert.equal((await store.listPublicVersions(stored.id)).length, 1);
+  assert.equal((await store.listOutboxEvents()).length, 1);
+  const query = { point: stored.centroid, radiusKm: 1, limit: 10, calculatedAt: '2026-08-27T18:50:00.000Z' };
+  assert.equal((await store.listPublicIncidents(query)).length, 1);
+
+  fail = true;
+  time = '2026-08-27T19:00:00.000Z';
+  assert.equal((await service.run({ sourceId: sourceDefinition.id, force: true })).status, 'failed');
+  assert.equal((await store.getIncident(stored.id)).lastObservedAt, '2026-08-27T18:30:00.000Z');
+  assert.equal((await store.listPublicIncidents({ ...query, calculatedAt: '2026-08-27T19:16:00.000Z' })).length, 0);
+});
+
+test('replaying superseded evidence cannot freshen a newer incident or resurrect a resolved incident', async () => {
+  let time = nowIso;
+  let current = record();
+  const { store, service } = createService(async () => ({ status: 'success', fullSnapshot: true,
+    records: current ? [current] : [], cursor: {}, httpStatus: 200, counts: {} }), () => new Date(time));
+  await service.run({ sourceId: sourceDefinition.id });
+  time = '2026-08-27T18:10:00.000Z';
+  current = record({
+    observationInput: { ...record().observationInput, sourceUpdatedAt: time, rawPayload: { severityLevel: 2 } },
+    incidentDraft: { ...record().incidentDraft, severity: 4, summary: 'Flooding is expected.' },
+  });
+  await service.run({ sourceId: sourceDefinition.id, force: true });
+  const [updated] = await store.listMatchCandidates();
+  time = '2026-08-27T18:20:00.000Z';
+  current = record();
+  await service.run({ sourceId: sourceDefinition.id, force: true });
+  assert.deepEqual(await store.getIncident(updated.id), updated);
+  current = null;
+  await service.run({ sourceId: sourceDefinition.id, force: true });
+  const resolved = await store.getIncident(updated.id);
+  current = record();
+  time = '2026-08-27T18:30:00.000Z';
+  await service.run({ sourceId: sourceDefinition.id, force: true });
+  assert.deepEqual(await store.getIncident(updated.id), resolved);
+  assert.equal((await store.listOutboxEvents()).length, 3);
+});
+
 test('a material source update creates a single updated incident version', async () => {
   const records = [record(), record({
     observationInput: { ...record().observationInput, sourceUpdatedAt: '2026-08-27T16:20:00.000Z', rawPayload: { severityLevel: 2 } },
@@ -63,6 +121,54 @@ test('a material source update creates a single updated incident version', async
   assert.equal(stored.status, 'updated');
   assert.equal(stored.severity, 4);
   assert.equal((await store.listPublicVersions(stored.id)).length, 2);
+});
+
+test('a metadata-only observation becomes the current evidence for subsequent confirmations', async () => {
+  let time = nowIso;
+  let current = record();
+  const { store, service } = createService(async () => ({ status: 'success', fullSnapshot: true,
+    records: [current], cursor: {}, httpStatus: 200, counts: {} }), () => new Date(time));
+  await service.run({ sourceId: sourceDefinition.id });
+  time = '2026-08-27T18:10:00.000Z';
+  current = record({
+    observationInput: { ...record().observationInput, sourceUpdatedAt: time, rawPayload: { severityLevel: 2 } },
+    incidentDraft: { ...record().incidentDraft, severity: 4, summary: 'Flooding is expected.' },
+  });
+  await service.run({ sourceId: sourceDefinition.id, force: true });
+  time = '2026-08-27T18:20:00.000Z';
+  current = { ...current, observationInput: { ...current.observationInput, sourceUpdatedAt: time,
+    rawPayload: { severityLevel: 2, providerMetadata: 'refreshed' } },
+    incidentDraft: { ...current.incidentDraft, expiresAt: '2026-08-27T19:05:00.000Z' } };
+  const metadata = await service.run({ sourceId: sourceDefinition.id, force: true });
+  assert.equal(metadata.counts.unchanged, 1);
+  time = '2026-08-27T18:30:00.000Z';
+  current = { ...current, incidentDraft: { ...current.incidentDraft, expiresAt: '2026-08-27T19:15:00.000Z' } };
+  await service.run({ sourceId: sourceDefinition.id, force: true });
+  const [stored] = await store.listMatchCandidates();
+  assert.equal(stored.lastObservedAt, '2026-08-27T18:30:00.000Z');
+  assert.equal(stored.expiresAt, '2026-08-27T19:15:00.000Z');
+  assert.equal((await store.listPublicVersions(stored.id)).length, 2);
+  assert.equal((await store.listOutboxEvents()).length, 2);
+});
+
+test('a freshness-only change does not falsely label an active warning as updated', async () => {
+  let time = nowIso;
+  let current = record();
+  const { store, service } = createService(async () => ({ status: 'success', fullSnapshot: true,
+    records: [current], cursor: {}, httpStatus: 200, counts: {} }), () => new Date(time));
+  await service.run({ sourceId: sourceDefinition.id });
+  time = '2026-08-27T18:15:00.000Z';
+  current = record({
+    observationInput: { ...record().observationInput, sourceUpdatedAt: time,
+      rawPayload: { severityLevel: 3, providerMetadata: 'refreshed' } },
+    incidentDraft: { ...record().incidentDraft, expiresAt: '2026-08-27T19:00:00.000Z' },
+  });
+  const result = await service.run({ sourceId: sourceDefinition.id, force: true });
+  assert.equal(result.counts.unchanged, 1);
+  const [stored] = await store.listMatchCandidates();
+  assert.equal(stored.status, 'active');
+  assert.equal(stored.expiresAt, '2026-08-27T19:00:00.000Z');
+  assert.equal((await store.listOutboxEvents()).length, 1);
 });
 
 test('a complete successful snapshot resolves omitted existing provider incidents', async () => {

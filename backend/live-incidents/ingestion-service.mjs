@@ -28,7 +28,7 @@ function riskConstraintsFor(decision) {
 function materialFields(previous, next) {
   const fields = [
     'category', 'subcategory', 'title', 'summary', 'status', 'severity', 'geometry', 'centroid',
-    'locationLabel', 'locationPrecision', 'affectedRadiusMetres', 'expiresAt', 'publicationState',
+    'locationLabel', 'locationPrecision', 'affectedRadiusMetres', 'publicationState',
     'verificationLevel', 'confidence', 'independentSourceCount', 'riskConstraints', 'sourceUrl',
   ];
   return fields.filter((field) => JSON.stringify(previous[field]) !== JSON.stringify(next[field]));
@@ -46,8 +46,8 @@ function canonicalIncident({ draft, observation, decision, existing, capturedAt 
   });
   const sourceKey = `${draft.provider}:${draft.externalId}`;
   const currentVersion = (existing?.currentVersion ?? 0) + 1;
-  const isMaterialActiveUpdate = existing && draft.status === 'active' && ['active', 'updated'].includes(existing.status);
-  const status = isMaterialActiveUpdate ? 'updated' : draft.status;
+  const continuesActive = existing && draft.status === 'active' && ['active', 'updated'].includes(existing.status);
+  const status = continuesActive ? existing.status : draft.status;
   return {
     id: existing?.id ?? incidentIdFor(fingerprint), fingerprint, provider: draft.provider, category: draft.category,
     subcategory: draft.subcategory, title: draft.title, summary: draft.summary, status, publicationState: decision.publicationState,
@@ -92,16 +92,27 @@ export function createLiveIncidentIngestionService({ store, adapters, now = () =
       const providerResult = await adapter.fetchChanges({ cursor, runId });
       const capturedAt = timestamp(now);
       const seenExternalIds = new Set();
-      if (providerResult.status === 'success') {
+      if (providerResult.status === 'success' || providerResult.status === 'not-modified') {
         for (const record of providerResult.records ?? []) {
           const observation = createSourceObservation({ ...record.observationInput, ingestionRunId: runId }, { capturedAt });
           const inserted = await store.insertObservation(observation);
+          const draft = normalizeIncidentDraft(record.incidentDraft);
           if (!inserted.created) {
+            const existing = await store.findIncidentBySource(`${draft.provider}:${draft.externalId}`);
+            const matchingStatus = existing && (draft.status === existing.status
+              || draft.status === 'active' && existing.status === 'updated');
+            // A repeated current snapshot confirms presence, not a new event.
+            // Superseded evidence must never freshen the latest incident.
+            if (matchingStatus && existing.primarySourceObservationId === observation.id
+              && observation.validationState === 'valid') {
+              await store.touchIncident({ incidentId: existing.id, expectedObservationId: observation.id,
+                lastObservedAt: capturedAt, sourceUpdatedAt: observation.sourceUpdatedAt,
+                expiresAt: draft.expiresAt, at: capturedAt });
+            }
             counts.unchanged += 1;
             seenExternalIds.add(observation.externalId);
             continue;
           }
-          const draft = normalizeIncidentDraft(record.incidentDraft);
           seenExternalIds.add(draft.externalId);
           const decision = evaluatePublication({
             providerTier: observation.providerTier,
@@ -126,9 +137,15 @@ export function createLiveIncidentIngestionService({ store, adapters, now = () =
           const next = canonicalIncident({ draft, observation, decision, existing, capturedAt });
           const changedFields = existing ? materialFields(existing, next) : ['status', 'severity', 'summary', 'sourceUpdatedAt'];
           if (existing && changedFields.length === 0) {
-            await store.touchIncident({ incidentId: existing.id, lastObservedAt: capturedAt, sourceUpdatedAt: observation.sourceUpdatedAt, at: capturedAt });
+            await store.touchIncident({ incidentId: existing.id, expectedObservationId: existing.primarySourceObservationId,
+              primarySourceObservationId: observation.id, lastObservedAt: capturedAt,
+              sourceUpdatedAt: observation.sourceUpdatedAt, expiresAt: draft.expiresAt, at: capturedAt });
             counts.unchanged += 1;
             continue;
+          }
+          if (existing?.status === 'active' && next.status === 'active') {
+            next.status = 'updated';
+            changedFields.push('status');
           }
           await store.applyIncidentMutation({
             observationId: observation.id, sourceKey, expectedVersion: existing?.currentVersion ?? 0, incident: next, changedFields,
@@ -138,7 +155,7 @@ export function createLiveIncidentIngestionService({ store, adapters, now = () =
           if (existing) counts.updated += 1;
           else counts.created += 1;
         }
-        if (providerResult.fullSnapshot === true) {
+        if (providerResult.status === 'success' && providerResult.fullSnapshot === true) {
           const reconciliation = await store.resolveMissingSourceIncidents({
             sourceId, fullSnapshot: true, succeeded: true, seenExternalIds, at: capturedAt,
           });

@@ -1,10 +1,18 @@
 # RiskRadar Implementation Status
 
-Checkpoint review: 29 October 2026.
+Checkpoint review: 3 November 2026.
 
 The goal remains a working frontend and backend with maps and approach alerts while walking or travelling. A passing test suite alone does not establish that the complete app is ready for a real journey.
 
 ## Verified in this checkpoint
+
+- Reproduced and fixed an ingestion bug where unchanged official snapshots skipped incident freshness updates. Matching current evidence now renews `lastObservedAt` and the adapter-derived expiry without adding a duplicate incident version or outbox alert event. Source publication timestamps remain unchanged. Superseded evidence, resolved incidents, failed polls and backwards timestamps cannot renew an incident; metadata-only observations become the current evidence for subsequent confirmations.
+- The Environment Agency adapter now binds conditional request validators to a cached response body. A matching HTTP 304 revalidates that snapshot and normalises its records with the new observation window, without reconciling absence. A cold adapter with a restored cursor requests a full body; an unexpected 304 without a matching snapshot is rejected rather than treated as an empty healthy response.
+- Partial flood snapshots with failed area lookups are no longer marked complete, preventing existing warnings from being incorrectly resolved just because their geometry could not be fetched. The focused adapter, ingestion and store suite passed 24 tests after reproducing the freshness, conditional-cache and partial-snapshot failures. Independent review identified a remaining expiry-only version update; a failing regression reproduced it, and freshness-only changes now remain heartbeats rather than changing `active` to `updated` or emitting another event.
+- A real-provider check on 2 November received a successful full response followed by HTTP 304. It found no published active incidents, so the active-renewal smoke assertion was inconclusive, not a runtime pass. Controlled tests verify continued public visibility beyond the original expiry, no duplicate outbox event, later expiry during an outage, metadata-only updates, and rejection of stale replays. The restarted local preview also completed an Environment Agency poll successfully.
+- The final full `npm test` run passed typecheck and all 423 tests with no failures or skipped tests. Independent re-review found no remaining issues in the focused change, and the existing web export passed the credential scanner. A new real-provider browser run passed a 2,157-metre route with all twelve readings available on scan and refresh, plus simulated GPS loss/recovery, off-route movement, rejoining and stopping. The inspected mobile screenshot showed limited live-source coverage and an approach warning; some map tiles were still loading. This remains a computer/browser check, not physical-device or locked-screen proof.
+
+## Previous checkpoint (29 October 2026)
 
 - Nearby Route Guard samples now share in-flight or recently completed crime responses only when the whole requested 900-metre context circle fits inside a conservative 1,600-metre source circle. The original sample coordinates, 400-metre local filtering, 900-metre context filtering and score formulas are preserved. The sharing cache is bounded to 24 entries and 60 seconds after completion; failed or malformed loads are removed and unavailable readings remain unknown.
 - An isolated cold-cache investigation on 22 October reproduced Police.uk HTTP 429 responses: twelve overlapping sample lookups made eighteen upstream requests including retries, leaving six of twelve readings unavailable. With sharing, the same point set needed three successful requests and returned twelve readings in about 4.7 seconds. This is a local observation, not a latency or availability guarantee.

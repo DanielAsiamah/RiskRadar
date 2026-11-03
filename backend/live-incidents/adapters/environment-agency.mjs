@@ -79,6 +79,7 @@ export function createEnvironmentAgencyAdapter(options = {}) {
   const random = options.random ?? Math.random;
   if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function');
   const areaCache = new Map();
+  let lastSnapshot = null;
 
   async function fetchJson(url, { headers = {}, signal } = {}) {
     const safeUrl = httpsUrl(url);
@@ -149,19 +150,25 @@ export function createEnvironmentAgencyAdapter(options = {}) {
       if (typeof runId !== 'string' || runId.trim().length === 0) throw new TypeError('runId is required');
       const start = now().getTime();
       const headers = {};
-      if (cursor?.etag) headers['if-none-match'] = cursor.etag;
-      if (cursor?.lastModified) headers['if-modified-since'] = cursor.lastModified;
+      // A validator is useful only with the exact body it describes. A restored
+      // cursor without that body must fetch the full list, not an empty 304.
+      const canValidate = lastSnapshot && (cursor?.etag
+        ? cursor.etag === lastSnapshot.cursor.etag
+        : cursor?.lastModified && cursor.lastModified === lastSnapshot.cursor.lastModified);
+      if (canValidate && lastSnapshot.cursor.etag) headers['if-none-match'] = lastSnapshot.cursor.etag;
+      if (canValidate && lastSnapshot.cursor.lastModified) headers['if-modified-since'] = lastSnapshot.cursor.lastModified;
       const floodResult = await fetchJson(FLOODS_URL, { headers, signal });
       const latencyMs = Math.max(0, now().getTime() - start);
-      if (floodResult.notModified) {
-        return {
-          status: 'not-modified', fullSnapshot: false, records: [],
-          cursor: { etag: floodResult.response.headers.get('etag'), lastModified: null },
-          sourceWatermark: null, httpStatus: 304, latencyMs, counts: { fetched: 0, accepted: 0, rejected: 0 },
-        };
+      if (floodResult.notModified && !canValidate) {
+        throw new Error('Environment Agency returned 304 without a matching snapshot');
       }
-      const warnings = floodResult.payload?.items;
+      const warnings = floodResult.notModified ? structuredClone(lastSnapshot.warnings) : floodResult.payload?.items;
       if (!Array.isArray(warnings)) throw new TypeError('Environment Agency flood list must contain items');
+      const nextCursor = {
+        etag: floodResult.response.headers.get('etag') ?? (floodResult.notModified ? lastSnapshot.cursor.etag : null),
+        lastModified: floodResult.response.headers.get('last-modified') ?? (floodResult.notModified ? lastSnapshot.cursor.lastModified : null),
+      };
+      lastSnapshot = { warnings: structuredClone(warnings), cursor: nextCursor };
       const preparedResults = await mapWithConcurrency(warnings, async (warning) => {
         try {
           const { area, geometry } = await areaGeometryFor(warning);
@@ -198,8 +205,9 @@ export function createEnvironmentAgencyAdapter(options = {}) {
       const prepared = preparedResults.filter((result) => result.ok).map((result) => result.record);
       const sourceWatermark = prepared.map((record) => record.observationInput.sourceUpdatedAt).sort().at(-1) ?? null;
       return {
-        status: 'success', fullSnapshot: true, records: prepared,
-        cursor: { etag: floodResult.response.headers.get('etag'), lastModified: floodResult.response.headers.get('last-modified') },
+        status: floodResult.notModified ? 'not-modified' : 'success',
+        fullSnapshot: !floodResult.notModified && prepared.length === warnings.length, records: prepared,
+        cursor: { ...nextCursor },
         sourceWatermark, httpStatus: floodResult.response.status, latencyMs,
         counts: { fetched: warnings.length, accepted: prepared.length, rejected: warnings.length - prepared.length },
       };
