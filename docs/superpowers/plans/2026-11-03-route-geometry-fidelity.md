@@ -37,7 +37,7 @@
 - [x] Add a failing saved-session round-trip test with 5,000 points, plus rejection at 5,001 and the payload bound.
 - [x] Replace arbitrary downsampling with bounded coordinate validation and align saved-session limits.
 - [x] Run focused tests, `npm test`, web export/credential scan, and the real-provider browser smoke check. Inspect mobile output.
-- [ ] Review the diff, document evidence and limits, commit and push the verified checkpoint to the user-requested `Macbook` branch.
+- [x] Review the diff, document evidence and limits, commit and push the verified checkpoint to the user-requested `Macbook` branch.
 
 ## Following Work
 
