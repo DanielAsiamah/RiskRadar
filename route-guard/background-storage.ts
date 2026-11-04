@@ -2,6 +2,7 @@ import type { RouteBackgroundState } from './background.ts';
 import type { RouteGuardScan } from '../api/route-guard.ts';
 import { readRouteLiveData } from './live-data.ts';
 import { safeIncidentSourceUrl } from './incident-alerts.ts';
+import { readRouteIncidentCoverage, readRouteIncidentImpacts } from './refresh.ts';
 
 export const ROUTE_BACKGROUND_STORAGE_KEY = 'riskradar-route-background-v1';
 export const ROUTE_BACKGROUND_MAX_AGE_MS = 4 * 60 * 60 * 1000;
@@ -68,6 +69,16 @@ export function parseRouteBackgroundState(raw: string | null): RouteBackgroundSt
         ids.add(marker.id);
         return true;
       })) return null;
+    }
+    if (route.routeIncidentImpacts !== undefined) {
+      const impacts = readRouteIncidentImpacts(route.routeIncidentImpacts);
+      if (!impacts) return null;
+      route.routeIncidentImpacts = impacts;
+    }
+    if (route.routeIncidentCoverage !== undefined) {
+      const coverage = readRouteIncidentCoverage(route.routeIncidentCoverage);
+      if (!coverage) return null;
+      route.routeIncidentCoverage = coverage;
     }
     if (value.warning !== null && typeof value.warning !== 'string') return null;
     if (value.lastLocation !== null && (!point(value.lastLocation) || !Number.isFinite(value.lastLocation.timestamp)

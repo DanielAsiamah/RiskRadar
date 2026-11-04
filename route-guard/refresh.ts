@@ -1,4 +1,5 @@
-import type { RouteGuardHotzone, RouteGuardRiskLevel, RouteGuardRiskSample } from '../api/route-guard.ts';
+import type { RouteGuardHotzone, RouteGuardRiskLevel, RouteGuardRiskSample, RouteGuardScan,
+  RouteIncidentCoverage, RouteIncidentImpact } from '../api/route-guard.ts';
 import { buildLiveIncidentMarkers } from '../live-incidents/presentation.ts';
 import { describeRouteLiveData, readRouteLiveData, type RouteLiveData } from './live-data.ts';
 
@@ -6,6 +7,8 @@ export interface RouteLiveRefresh {
   mode: 'route';
   samples: Array<{ id: string; latitude: number; longitude: number }>;
   incidents: unknown[];
+  incidentImpacts?: unknown;
+  coverage?: unknown;
   liveData?: RouteLiveData;
   live: {
     calculatedAt: string;
@@ -16,6 +19,47 @@ export interface RouteLiveRefresh {
       contributors: Array<{ incidentId?: string; reason?: string; category?: string; [key: string]: unknown }>;
     }>;
   };
+}
+
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 300;
+
+export function routeLiveRiskPayload(route: Pick<RouteGuardScan, 'routePoints' | 'sampledRiskScores'>) {
+  return {
+    routeSamples: route.sampledRiskScores.map((sample) => ({
+      id: String(sample.pointIndex), latitude: sample.latitude, longitude: sample.longitude,
+    })),
+    routePoints: route.routePoints.map((point) => ({ latitude: point.latitude, longitude: point.longitude })),
+  };
+}
+
+export function readRouteIncidentImpacts(value: unknown): RouteIncidentImpact[] | null {
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const ids = new Set<string>();
+  const impacts: RouteIncidentImpact[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') return null;
+    const item = raw as RouteIncidentImpact;
+    if (!text(item.incidentId) || ids.has(item.incidentId)
+      || !finite(item.distanceToRouteMetres) || item.distanceToRouteMetres < 0
+      || !finite(item.entryAlongMetres) || item.entryAlongMetres < 0
+      || !finite(item.closestAlongMetres) || item.closestAlongMetres < item.entryAlongMetres
+      || !finite(item.exitAlongMetres) || item.exitAlongMetres < item.closestAlongMetres
+      || !finite(item.routeLengthMetres) || item.routeLengthMetres < item.exitAlongMetres) return null;
+    if (item.incidentAlert !== undefined && (!item.incidentAlert || typeof item.incidentAlert !== 'object'
+      || item.incidentAlert.incidentId !== item.incidentId)) return null;
+    ids.add(item.incidentId);
+    impacts.push(item);
+  }
+  return impacts;
+}
+
+export function readRouteIncidentCoverage(value: unknown): RouteIncidentCoverage | null {
+  if (!value || typeof value !== 'object') return null;
+  const coverage = value as RouteIncidentCoverage;
+  return ['full-route', 'sampled-sections'].includes(coverage.mode)
+    && Number.isInteger(coverage.candidateLimit) && coverage.candidateLimit >= 1 && coverage.candidateLimit <= 100
+    && typeof coverage.truncated === 'boolean' ? coverage : null;
 }
 
 function level(score: number): RouteGuardRiskLevel {
@@ -64,6 +108,13 @@ export function applyRouteLiveRefresh(original: RouteGuardRiskSample[], response
     || !original.length || response.samples.length !== original.length || response.live.samples.length !== original.length
     || !Number.isFinite(Date.parse(response.live.calculatedAt))) throw new Error('Incomplete live route update.');
   const liveData = readRouteLiveData(response.liveData);
+  const routeIncidentCoverage = response.coverage === undefined ? undefined : readRouteIncidentCoverage(response.coverage);
+  const routeIncidentImpacts = response.incidentImpacts === undefined ? [] : readRouteIncidentImpacts(response.incidentImpacts);
+  if ((response.coverage !== undefined && !routeIncidentCoverage)
+    || (response.incidentImpacts !== undefined && !routeIncidentImpacts)
+    || (routeIncidentCoverage?.mode === 'full-route' && !routeIncidentImpacts)) {
+    throw new Error('Live route update contained invalid corridor coverage.');
+  }
   const sourceStatus = describeRouteLiveData(liveData, Date.parse(response.live.calculatedAt));
   const coverageNote = sourceStatus.status === 'unavailable'
     ? 'Live sources unavailable; current conditions could not be confirmed.'
@@ -107,8 +158,12 @@ export function applyRouteLiveRefresh(original: RouteGuardRiskSample[], response
     .flatMap((sample) => sample.contributors)
     .map((contributor) => contributor.incidentId)
     .filter((incidentId): incidentId is string => typeof incidentId === 'string' && incidentId.length > 0));
+  const visibleIncidentIds = routeIncidentCoverage?.mode === 'full-route'
+    ? new Set((routeIncidentImpacts ?? []).map((impact) => impact.incidentId)) : contributingIncidentIds;
   return {
     liveData,
+    routeIncidentCoverage: routeIncidentCoverage ?? undefined,
+    routeIncidentImpacts: routeIncidentImpacts ?? [],
     sampledRiskScores,
     hotzoneSections,
     overallRiskScore,
@@ -116,6 +171,6 @@ export function applyRouteLiveRefresh(original: RouteGuardRiskSample[], response
     // Keep the highest-severity map markers within the background storage limit.
     // Evidence at an unscored section stays visible without inventing a numeric alert.
     liveIncidentMarkers: buildLiveIncidentMarkers(response.incidents)
-      .filter((marker) => contributingIncidentIds.has(marker.id)).slice(0, 100),
+      .filter((marker) => visibleIncidentIds.has(marker.id)).slice(0, 100),
   };
 }

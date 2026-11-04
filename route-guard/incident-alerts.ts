@@ -1,4 +1,4 @@
-import type { RouteGuardRiskSample } from '../api/route-guard.ts';
+import type { RouteGuardRiskSample, RouteIncidentImpact } from '../api/route-guard.ts';
 import type { RouteApproachAlert } from './alerts.ts';
 import { describeRouteLiveData, readRouteLiveData, type RouteLiveData } from './live-data.ts';
 import { projectOntoRoute, type RouteProgressPoint } from './progress.ts';
@@ -7,6 +7,7 @@ export interface RouteIncidentContext {
   currentLocation: RouteProgressPoint;
   routePoints: RouteProgressPoint[];
   samples: RouteGuardRiskSample[];
+  impacts?: RouteIncidentImpact[];
   liveData?: RouteLiveData;
 }
 
@@ -58,21 +59,34 @@ export function evaluateIncidentApproach(context: RouteIncidentContext, now: num
   const position = projectOntoRoute(context.currentLocation, context.routePoints);
   if (position.distanceMetres > 600) return null;
   const candidates: Array<{ evidence: IncidentEvidence; distance: number; source: string }> = [];
-  for (const sample of context.samples) {
-    if (!point(sample) || !Array.isArray(sample.contributors)) continue;
-    const projected = projectOntoRoute(sample, context.routePoints);
-    const distance = projected.alongMetres - position.alongMetres;
-    if (projected.distanceMetres > 100 || distance < 0 || distance > 500) continue;
-    for (const contributor of sample.contributors) {
-      const evidence = readEvidence(contributor?.incidentAlert, now);
-      if (!evidence || contributor.incidentId !== evidence.incidentId) continue;
-      const source = freshSources.find((item) => item.provider === evidence.provider
-        && item.staleAfterMs !== null && now - Date.parse(evidence.observedAt) < item.staleAfterMs);
-      if (!source) continue;
-      // A provider's routine version update is not a new reason to notify.
-      const prefix = `incident:${encodeURIComponent(evidence.incidentId)}:`;
-      if ([...alertedKeys].some((key) => key.startsWith(prefix) && Number(key.split(':').at(-1)) >= evidence.severity)) continue;
-      candidates.push({ evidence, distance, source: source.label });
+  const consider = (rawEvidence: unknown, incidentId: unknown, distance: number) => {
+    const evidence = readEvidence(rawEvidence, now);
+    if (!evidence || incidentId !== evidence.incidentId || distance < 0 || distance > 500) return;
+    const source = freshSources.find((item) => item.provider === evidence.provider
+      && item.staleAfterMs !== null && now - Date.parse(evidence.observedAt) < item.staleAfterMs);
+    if (!source) return;
+    // A provider's routine version update is not a new reason to notify.
+    const prefix = `incident:${encodeURIComponent(evidence.incidentId)}:`;
+    if ([...alertedKeys].some((key) => key.startsWith(prefix) && Number(key.split(':').at(-1)) >= evidence.severity)) return;
+    candidates.push({ evidence, distance, source: source.label });
+  };
+  if (context.impacts !== undefined) {
+    for (const impact of context.impacts) {
+      if (!impact || typeof impact !== 'object' || !text(impact.incidentId)
+        || !Number.isFinite(impact.entryAlongMetres) || impact.entryAlongMetres < 0
+        || !Number.isFinite(impact.closestAlongMetres) || impact.closestAlongMetres < impact.entryAlongMetres
+        || !Number.isFinite(impact.exitAlongMetres) || impact.exitAlongMetres < impact.closestAlongMetres
+        || !Number.isFinite(impact.routeLengthMetres) || impact.routeLengthMetres < impact.exitAlongMetres
+        || position.alongMetres > impact.exitAlongMetres) continue;
+      consider(impact.incidentAlert, impact.incidentId, Math.max(0, impact.entryAlongMetres - position.alongMetres));
+    }
+  } else {
+    for (const sample of context.samples) {
+      if (!point(sample) || !Array.isArray(sample.contributors)) continue;
+      const projected = projectOntoRoute(sample, context.routePoints);
+      const distance = projected.alongMetres - position.alongMetres;
+      if (projected.distanceMetres > 100) continue;
+      for (const contributor of sample.contributors) consider(contributor?.incidentAlert, contributor?.incidentId, distance);
     }
   }
   candidates.sort((a, b) => a.distance - b.distance || b.evidence.severity - a.evidence.severity
@@ -83,7 +97,8 @@ export function evaluateIncidentApproach(context: RouteIncidentContext, now: num
   return {
     key: `incident:${encodeURIComponent(evidence.incidentId)}:${evidence.version}:${evidence.severity}`,
     title: `${evidence.title} ahead`,
-    body: `${evidence.verificationLabel} report from ${source}: ${evidence.locationLabel}. About ${Math.max(1, Math.round(distance))} m to an affected route section. Follow official advice; conditions can change.`,
+    body: `${evidence.verificationLabel} report from ${source}: ${evidence.locationLabel}. ${distance <= 0
+      ? 'You are within an affected route section.' : `About ${Math.round(distance)} m to an affected route section.`} Follow official advice; conditions can change.`,
     level: evidence.severity >= 4 ? 'red' : 'amber',
     incidentId: evidence.incidentId, sourceUrl: evidence.sourceUrl, observedAt: evidence.observedAt,
   };

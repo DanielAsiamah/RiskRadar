@@ -46,7 +46,7 @@ if (Platform.OS !== 'web' && !TaskManager.isTaskDefined(TASK)) {
       await processRouteBackgroundUpdate(fixes, {
         load: async () => token === epoch ? load() : null,
         save: async (state) => { if (token === epoch) await AsyncStorage.setItem(ROUTE_BACKGROUND_STORAGE_KEY, JSON.stringify(state)); },
-        refresh: (route) => refreshRouteGuardRisk(route.sampledRiskScores, refreshAbort!.signal),
+        refresh: (route) => refreshRouteGuardRisk(route, refreshAbort!.signal),
         notify: (alert) => token === epoch ? sendRouteApproachNotification(alert) : Promise.resolve(false),
         now: Date.now,
       });

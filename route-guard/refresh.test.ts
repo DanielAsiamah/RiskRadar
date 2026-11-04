@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyRouteLiveRefresh, startRouteRiskPolling, type RouteLiveRefresh } from './refresh.ts';
-import type { RouteGuardRiskSample } from '../api/route-guard.ts';
+import { applyRouteLiveRefresh, routeLiveRiskPayload, startRouteRiskPolling, type RouteLiveRefresh } from './refresh.ts';
+import type { RouteGuardRiskSample, RouteGuardScan } from '../api/route-guard.ts';
 
 const samples: RouteGuardRiskSample[] = [
   { pointIndex: 3, latitude: 51, longitude: -1, score: 20, riskLevel: 'low', basis: 'Old', contextLabel: 'High Street' },
@@ -35,6 +35,50 @@ test('refresh replaces risk and hotzones while preserving road context', () => {
   assert.deepEqual(updated.liveIncidentMarkers.map((marker) => marker.id), ['flood-1']);
   assert.equal(updated.liveIncidentMarkers[0].color, '#dc2626');
   assert.equal(samples[0].score, 20);
+});
+
+test('full-route refresh retains corridor impacts and markers between samples', () => {
+  const corridor = {
+    ...response,
+    coverage: { mode: 'full-route' as const, candidateLimit: 100, truncated: false },
+    live: { ...response.live, samples: [{ liveScore: 20, contextScore: 20, contributors: [] }] },
+    incidentImpacts: [{
+      incidentId: 'not-a-contributor', distanceToRouteMetres: 0, entryAlongMetres: 300,
+      closestAlongMetres: 350, exitAlongMetres: 400, routeLengthMetres: 1000,
+      incidentAlert: { incidentId: 'not-a-contributor', version: 1, provider: 'transport-for-london',
+        title: 'Unrelated closure', locationLabel: 'Another road', severity: 3, verificationLabel: 'Official',
+        observedAt: '2026-09-08T11:54:00Z', expiresAt: '2026-09-08T13:00:00Z',
+        sourceUrl: 'https://tfl.gov.uk/traffic/status/' },
+    }],
+  };
+  const updated = applyRouteLiveRefresh(samples, corridor);
+  assert.deepEqual(updated.routeIncidentImpacts?.map((item) => item.incidentId), ['not-a-contributor']);
+  assert.equal(updated.routeIncidentCoverage?.mode, 'full-route');
+  assert.deepEqual(updated.liveIncidentMarkers.map((marker) => marker.id), ['not-a-contributor']);
+  assert.equal(updated.sampledRiskScores[0].score, 20);
+});
+
+test('refresh rejects malformed route impact intervals', () => {
+  const base = {
+    ...response,
+    coverage: { mode: 'full-route' as const, candidateLimit: 100, truncated: false },
+  };
+  for (const incidentImpacts of [null, [{ incidentId: 'x', entryAlongMetres: 500, closestAlongMetres: 400,
+    exitAlongMetres: 600, routeLengthMetres: 1000, distanceToRouteMetres: 0 }], [{
+    incidentId: 'x', entryAlongMetres: 1, closestAlongMetres: 2, exitAlongMetres: 1001,
+    routeLengthMetres: 1000, distanceToRouteMetres: 0,
+  }]]) assert.throws(() => applyRouteLiveRefresh(samples, { ...base, incidentImpacts } as RouteLiveRefresh));
+  assert.throws(() => applyRouteLiveRefresh(samples, { ...response, incidentImpacts: null }));
+});
+
+test('live refresh payload sends every route vertex but only historical samples', () => {
+  const routePoints = Array.from({ length: 201 }, (_, index) => ({
+    index, label: `Point ${index}`, latitude: 51.5, longitude: -0.12 + index / 10_000,
+  }));
+  const payload = routeLiveRiskPayload({ routePoints, sampledRiskScores: samples } as RouteGuardScan);
+  assert.equal(payload.routePoints.length, 201);
+  assert.deepEqual(payload.routePoints[100], { latitude: 51.5, longitude: -0.11 });
+  assert.deepEqual(payload.routeSamples, [{ id: '3', latitude: 51, longitude: -1 }]);
 });
 test('cleared incidents reduce scores without compounding previous live contributions', () => {
   const raised = applyRouteLiveRefresh(samples, response);

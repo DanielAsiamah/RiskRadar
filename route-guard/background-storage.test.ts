@@ -56,6 +56,16 @@ test('restored incident alert links reject unsafe protocols without losing the j
   assert.equal(restored.lastAlert?.observedAt, undefined);
 });
 
+test('restores validated corridor impacts and rejects malformed intervals', () => {
+  const impact = { incidentId: 'closure-1', distanceToRouteMetres: 0, entryAlongMetres: 100,
+    closestAlongMetres: 150, exitAlongMetres: 200, routeLengthMetres: 1000 };
+  const state = createRouteBackgroundState({ ...route, routeIncidentImpacts: [impact] }, 'impact-route', 1000);
+  assert.deepEqual(parseRouteBackgroundState(JSON.stringify(state))?.route.routeIncidentImpacts, [impact]);
+  assert.equal(parseRouteBackgroundState(JSON.stringify({ ...state, route: { ...state.route,
+    routeIncidentImpacts: [{ ...impact, entryAlongMetres: 201 }],
+  } })), null);
+});
+
 test('a busy live route keeps monitoring after restoring its bounded map overlay', () => {
   const incidents = Array.from({ length: 120 }, (_, index) => ({
     id: `incident-${index}`, category: 'road-closure', severity: index === 119 ? 5 : 3,

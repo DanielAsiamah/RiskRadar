@@ -561,7 +561,7 @@ function RouteResult({
   useEffect(() => {
     if (!tracking || backgroundTracking || scannedResult.provider !== 'free-osm') return;
     return startRouteRiskPolling({
-      request: (signal) => refreshRouteGuardRisk(scannedResult.sampledRiskScores, signal),
+      request: (signal) => refreshRouteGuardRisk(scannedResult, signal),
       onValue: (response) => {
         const updated = applyRouteLiveRefresh(scannedResult.sampledRiskScores, response);
         setLiveResult({ ...scannedResult, ...updated });
@@ -788,7 +788,8 @@ function RouteJourneyAlerts({ result, liveResult, currentLocation, progress, tra
       progress, tracking, provider: result.provider, accuracyMetres, locationTimestamp,
       now: Date.now(), alertedKeys: alertedKeys.current,
       incidentContext: currentLocation ? { currentLocation, routePoints: liveResult.routePoints,
-        samples: liveResult.sampledRiskScores, liveData: liveResult.liveData } : undefined,
+        samples: liveResult.sampledRiskScores, impacts: liveResult.routeIncidentImpacts,
+        liveData: liveResult.liveData } : undefined,
     });
     if (!alert) return;
     alertedKeys.current.add(alert.key);
@@ -813,6 +814,13 @@ function RouteJourneyAlerts({ result, liveResult, currentLocation, progress, tra
     <View style={tw`rounded-2xl border border-slate-200 px-4 py-4 mb-5`}>
       <Text style={tw`text-xs font-black text-slate-900`}>Journey alerts</Text>
       <Text style={tw`text-xs text-slate-500 leading-5 mt-2`}>{notificationStatus}</Text>
+      {liveResult.routeIncidentCoverage?.mode === 'full-route' ? (
+        <Text style={tw`text-[11px] font-bold mt-2 ${liveResult.routeIncidentCoverage.truncated ? 'text-amber-700' : 'text-emerald-700'}`}>
+          {liveResult.routeIncidentCoverage.truncated
+            ? `Live incident scan reached its ${liveResult.routeIncidentCoverage.candidateLimit}-incident limit; coverage may be incomplete.`
+            : 'Full route incident scan active.'}
+        </Text>
+      ) : null}
       {tracking && (accuracyMetres === null || accuracyMetres > 100 || locationTimestamp === null) ? (
         <Text style={tw`text-xs text-amber-700 mt-2`}>Waiting for a precise GPS reading before sending approach alerts.</Text>
       ) : null}

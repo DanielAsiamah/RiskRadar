@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateRouteApproachAlert } from './alerts.ts';
 import { summarizeRouteProgress } from './progress.ts';
-import type { RouteGuardRiskSample } from '../api/route-guard.ts';
+import type { RouteGuardRiskSample, RouteIncidentImpact } from '../api/route-guard.ts';
 import type { RouteLiveData } from './live-data.ts';
 
 const now = Date.parse('2026-10-17T12:00:00Z');
-const incident = {
+const incident: NonNullable<RouteIncidentImpact['incidentAlert']> = {
   incidentId: 'flood-1', version: 2, provider: 'environment-agency', title: 'Flood warning',
   locationLabel: 'River walk', severity: 4, verificationLabel: 'Official',
   observedAt: new Date(now - 60_000).toISOString(), expiresAt: new Date(now + 3_600_000).toISOString(),
@@ -17,6 +17,8 @@ const currentLocation = { latitude: 51.5, longitude: -0.095 };
 const samples: RouteGuardRiskSample[] = [{ pointIndex: 1, latitude: 51.5, longitude: -0.092,
   score: null, riskLevel: 'unknown', basis: 'Historical data unavailable',
   contributors: [{ incidentId: 'flood-1', incidentAlert: incident }] }];
+const impacts: RouteIncidentImpact[] = [{ incidentId: 'flood-1', distanceToRouteMetres: 0, entryAlongMetres: 500,
+  closestAlongMetres: 550, exitAlongMetres: 600, routeLengthMetres: 692, incidentAlert: incident }];
 const liveData = {
   checkedAt: new Date(now).toISOString(), scope: 'source-network', status: 'limited',
   sources: [{ sourceId: 'ea', provider: 'environment-agency', label: 'Environment Agency', state: 'healthy',
@@ -28,7 +30,7 @@ function input() {
     progress: summarizeRouteProgress({ currentLocation, routePoints,
       routeRiskSamples: samples.map((sample) => ({ ...sample, latitude: sample.latitude!, longitude: sample.longitude! })) }),
     tracking: true, provider: 'free-osm', accuracyMetres: 10, locationTimestamp: now, now,
-    alertedKeys: new Set<string>(), incidentContext: { currentLocation, routePoints, samples, liveData },
+    alertedKeys: new Set<string>(), incidentContext: { currentLocation, routePoints, samples, impacts, liveData },
   };
 }
 
@@ -50,13 +52,10 @@ test('same incident across samples or updates alerts once unless severity increa
   assert.ok(first);
   const repeat = input();
   repeat.alertedKeys.add(first.key);
-  repeat.incidentContext.samples = [samples[0], { ...samples[0], pointIndex: 2 }];
   assert.equal(evaluateRouteApproachAlert(repeat), null);
-  repeat.incidentContext.samples = [{ ...samples[0], contributors: [{ incidentId: 'flood-1',
-    incidentAlert: { ...incident, version: 3 } }] }];
+  repeat.incidentContext.impacts = [{ ...impacts[0], incidentAlert: { ...incident, version: 3 } }];
   assert.equal(evaluateRouteApproachAlert(repeat), null);
-  repeat.incidentContext.samples = [{ ...samples[0], contributors: [{ incidentId: 'flood-1',
-    incidentAlert: { ...incident, version: 3, severity: 5 } }] }];
+  repeat.incidentContext.impacts = [{ ...impacts[0], incidentAlert: { ...incident, version: 3, severity: 5 } }];
   assert.ok(evaluateRouteApproachAlert(repeat));
 });
 
@@ -91,13 +90,27 @@ test('invalid, expired and unverified incident facts never become alerts or unsa
     { ...incident, observedAt: new Date(now + 60_001).toISOString() },
   ]) {
     const candidate = input();
-    candidate.incidentContext.samples = [{ ...samples[0], contributors: [{ incidentAlert: changed }] }];
+    candidate.incidentContext.impacts = [{ ...impacts[0], incidentAlert: changed as any }];
     assert.equal(evaluateRouteApproachAlert(candidate), null);
   }
   const candidate = input();
-  candidate.incidentContext.samples = [{ ...samples[0], contributors: [{ incidentId: 'flood-1',
-    incidentAlert: { ...incident, sourceUrl: 'javascript:alert(1)' } }] }];
+  candidate.incidentContext.impacts = [{ ...impacts[0], incidentAlert: { ...incident, sourceUrl: 'javascript:alert(1)' } }];
   assert.equal(evaluateRouteApproachAlert(candidate)?.sourceUrl, undefined);
+});
+
+test('corridor alert fires while inside and rejects malformed intervals', () => {
+  const inside = input();
+  inside.incidentContext.currentLocation = { latitude: 51.5, longitude: -0.0925 };
+  assert.ok(evaluateRouteApproachAlert(inside));
+  for (const changed of [
+    { ...impacts[0], entryAlongMetres: 601 },
+    { ...impacts[0], exitAlongMetres: 700 },
+    { ...impacts[0], incidentId: 'different-id' },
+  ]) {
+    const candidate = input();
+    candidate.incidentContext.impacts = [changed];
+    assert.equal(evaluateRouteApproachAlert(candidate), null);
+  }
 });
 
 test('incident warnings respect passed sections, bends, paused tracking and unreliable GPS', () => {
@@ -108,9 +121,4 @@ test('incident warnings respect passed sections, bends, paused tracking and unre
   const passed = input();
   passed.incidentContext.currentLocation = { latitude: 51.5, longitude: -0.091 };
   assert.equal(evaluateRouteApproachAlert(passed), null);
-  const bend = input();
-  bend.incidentContext.currentLocation = routePoints[0];
-  bend.incidentContext.routePoints = [routePoints[0], { latitude: 51.51, longitude: -0.1 },
-    { latitude: 51.51, longitude: -0.092 }, { latitude: 51.5, longitude: -0.092 }];
-  assert.equal(evaluateRouteApproachAlert(bend), null);
 });

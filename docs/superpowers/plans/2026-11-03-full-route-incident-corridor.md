@@ -82,11 +82,11 @@
 - Consumes: Task 2 `incidentImpacts` and coverage metadata.
 - Produces: validated `routeIncidentImpacts` persisted in `RouteGuardScan`; `refreshRouteGuardRisk(route, signal)` sends both full geometry and samples; shared evaluator uses impact entry/exit rather than sample contributors.
 
-- [ ] Add failing parser/evaluator tests for ahead, currently inside, behind, stale source, expiry, duplicate suppression, escalation and malformed impact records.
-- [ ] Send full route geometry on foreground/background refresh and validate returned impacts before replacing saved state.
-- [ ] Update the shared alert evaluator and incident markers to use corridor impacts while leaving score alerts sample-based.
-- [ ] Run focused route-guard tests and typecheck; expect all to pass.
-- [ ] Commit shared journey alert integration.
+- [x] Add failing parser/evaluator tests for ahead, currently inside, behind, stale source, expiry, duplicate suppression, escalation and malformed impact records.
+- [x] Send full route geometry on foreground/background refresh and validate returned impacts before replacing saved state.
+- [x] Update the shared alert evaluator and incident markers to use corridor impacts while leaving score alerts sample-based.
+- [x] Run focused route-guard tests and typecheck; expect all to pass.
+- [x] Commit shared journey alert integration.
 
 ### Task 4: Runtime Proof And Documentation
 

@@ -1,5 +1,6 @@
 import { apiRequest } from './client';
 import type { RouteLiveRefresh } from '../route-guard/refresh';
+import { routeLiveRiskPayload } from '../route-guard/refresh';
 import type { LiveIncidentMapMarker } from '../live-incidents/types';
 import type { RouteLiveData } from '../route-guard/live-data';
 
@@ -31,6 +32,33 @@ export interface RouteGuardRiskSample {
   basis: string;
   contextLabel?: string;
   contributors?: Array<{ incidentId?: string; category?: string; [key: string]: unknown }>;
+}
+
+export interface RouteIncidentImpact {
+  incidentId: string;
+  distanceToRouteMetres: number;
+  entryAlongMetres: number;
+  closestAlongMetres: number;
+  exitAlongMetres: number;
+  routeLengthMetres: number;
+  incidentAlert?: {
+    incidentId: string;
+    version: number;
+    provider: string;
+    title: string;
+    locationLabel: string;
+    severity: number;
+    verificationLabel: 'Official' | 'Corroborated';
+    observedAt: string;
+    expiresAt: string;
+    sourceUrl?: string;
+  };
+}
+
+export interface RouteIncidentCoverage {
+  mode: 'full-route' | 'sampled-sections';
+  candidateLimit: number;
+  truncated: boolean;
 }
 
 export interface RouteGuardHotzone {
@@ -67,6 +95,8 @@ export interface RouteGuardScan {
   overallRiskScore: number | null;
   overallRiskLevel: RouteGuardRiskLevel;
   liveIncidentMarkers?: LiveIncidentMapMarker[];
+  routeIncidentImpacts?: RouteIncidentImpact[];
+  routeIncidentCoverage?: RouteIncidentCoverage;
   liveData?: RouteLiveData;
   usage: {
     entitlement: 'pro';
@@ -125,11 +155,9 @@ export function getRouteGuardStatus() {
   return apiRequest<RouteGuardStatus>('/api/route-guard/status', {}, 8_000, 'optional');
 }
 
-export function refreshRouteGuardRisk(samples: RouteGuardRiskSample[], signal: AbortSignal) {
+export function refreshRouteGuardRisk(route: RouteGuardScan, signal: AbortSignal) {
   return apiRequest<RouteLiveRefresh>('/api/live-risk', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ routeSamples: samples.map((sample) => ({
-      id: String(sample.pointIndex), latitude: sample.latitude, longitude: sample.longitude,
-    })) }),
+    body: JSON.stringify(routeLiveRiskPayload(route)),
   }, 40_000);
 }

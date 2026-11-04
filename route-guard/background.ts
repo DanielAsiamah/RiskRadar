@@ -76,7 +76,7 @@ export async function processRouteBackgroundUpdate(
     accuracyMetres: location.accuracyMetres, locationTimestamp: location.timestamp,
     now: dependencies.now(), alertedKeys: new Set(initial.alertedKeys),
     incidentContext: { currentLocation: location, routePoints: route.routePoints,
-      samples: route.sampledRiskScores, liveData: route.liveData },
+      samples: route.sampledRiskScores, impacts: route.routeIncidentImpacts, liveData: route.liveData },
   });
   let next: RouteBackgroundState = { ...initial, route, lastRefreshAt, lastLocation: location, warning: null };
   if (alert) {
