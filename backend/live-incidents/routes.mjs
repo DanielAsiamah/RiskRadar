@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
 
 import { toPublicIncident } from './contracts.mjs';
-import { calculateLiveRisk, calculateRouteLiveRisk } from './risk-overlay.mjs';
+import { calculateLiveRisk, calculateRouteLiveRisk, incidentApproachEvidence } from './risk-overlay.mjs';
 import { createLiveDataStatus } from './source-health.mjs';
 
-const MAX_BODY_BYTES = 8_192;
+const MAX_BODY_BYTES = 500_000;
 const DISCLAIMER = 'RiskRadar provides current area intelligence from named sources. It is not an emergency service and does not guarantee that a place or route is safe.';
 const QUERY_ERROR = Object.freeze({
   error: 'Latitude, longitude, radiusKm, and limit must be within the documented live-query bounds.',
@@ -58,7 +58,21 @@ function parseRiskRequest(body) {
     ids.add(String(id));
     return { id: String(id), latitude, longitude };
   });
-  return { mode: 'route', samples };
+  let routePoints = null;
+  if (Object.hasOwn(body, 'routePoints')) {
+    if (!Array.isArray(body.routePoints) || body.routePoints.length < 2 || body.routePoints.length > 5000) {
+      throw new LiveRequestError('routePoints must contain between 2 and 5,000 points.');
+    }
+    routePoints = body.routePoints.map((point, index) => {
+      const latitude = number(point?.latitude);
+      const longitude = number(point?.longitude);
+      if (!validPoint(latitude, longitude)) {
+        throw new LiveRequestError(`routePoints[${index}] must contain valid coordinates.`);
+      }
+      return { latitude, longitude };
+    });
+  }
+  return { mode: 'route', samples, routePoints };
 }
 
 function validPoint(latitude, longitude) {
@@ -218,14 +232,36 @@ export function createLiveIncidentRouteHandler({
                 return { ...sample, dataAvailable: false, baselineScore: null, contextScore: null, contextAdjustments: [] };
               }
             }));
-            const nearbyGroups = await Promise.all(samples.map((sample) => incidentsNear(sample.latitude, sample.longitude, calculatedAt)));
-            const incidents = [...new Map(nearbyGroups.flat().map((incident) => [incident.id, incident])).values()];
+            let incidents;
+            let incidentImpacts = [];
+            let coverage;
+            if (query.routePoints) {
+              const routeResult = await store.listPublicRouteIncidents({
+                routePoints: query.routePoints, limit: 100, calculatedAt,
+              });
+              incidents = routeResult.incidents.map((incident) => toPublicIncident(incident));
+              incidentImpacts = routeResult.incidents.map((incident) => {
+                const incidentAlert = incidentApproachEvidence(incident, Date.parse(calculatedAt));
+                return {
+                  incidentId: incident.id, ...incident.routeImpact,
+                  ...(incidentAlert ? { incidentAlert } : {}),
+                };
+              });
+              coverage = { mode: 'full-route', candidateLimit: 100, truncated: routeResult.truncated };
+            } else {
+              const nearbyGroups = await Promise.all(samples.map((sample) => incidentsNear(sample.latitude, sample.longitude, calculatedAt)));
+              incidents = [...new Map(nearbyGroups.flat().map((incident) => [incident.id, incident])).values()];
+              coverage = { mode: 'sampled-sections', candidateLimit: 100, truncated: false };
+            }
             const live = calculateRouteLiveRisk({ samples, incidents, calculatedAt });
             const contributingIds = new Set(live.contributingIncidentIds);
-            const contributingIncidents = incidents
+            const publicIncidents = query.routePoints ? incidents : incidents
               .filter((incident) => contributingIds.has(incident.id))
               .map((incident) => toPublicIncident(incident));
-            sendJson(response, 200, { mode: 'route', samples, live, incidents: contributingIncidents, liveData: await getLiveDataStatus(), disclaimer: DISCLAIMER });
+            sendJson(response, 200, {
+              mode: 'route', samples, live, incidents: publicIncidents, incidentImpacts, coverage,
+              liveData: await getLiveDataStatus(), disclaimer: DISCLAIMER,
+            });
             return true;
           }
         } catch (error) {

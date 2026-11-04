@@ -199,6 +199,37 @@ test('public radius queries exclude non-public, resolved, expired, and distant i
   assert.equal('sourceKeys' in publicIncidents[0], false);
 });
 
+test('public route queries match the whole corridor, order impacts, and disclose truncation', async () => {
+  const store = createStore();
+  await createIncident(store);
+  for (const [id, overrides] of [
+    ['inc_near_start', { geometry: { type: 'Point', coordinates: [-1.225, 52.79207] }, centroid: { latitude: 52.79207, longitude: -1.225 }, severity: 3 }],
+    ['inc_near_end', { geometry: { type: 'Point', coordinates: [-1.195, 52.79207] }, centroid: { latitude: 52.79207, longitude: -1.195 }, severity: 5 }],
+    ['inc_outside', { geometry: { type: 'Point', coordinates: [-1.21257, 52.81] }, centroid: { latitude: 52.81, longitude: -1.21257 }, affectedRadiusMetres: 100 }],
+    ['inc_expired_route', { geometry: { type: 'Point', coordinates: [-1.21, 52.79207] }, centroid: { latitude: 52.79207, longitude: -1.21 }, expiresAt: '2026-08-27T17:00:00.000Z' }],
+  ]) {
+    await store.applyIncidentMutation({
+      observationId: `${id}_observation`, sourceKey: `environment-agency:${id}`, expectedVersion: 0,
+      incident: incident({ id, sourceKeys: [`environment-agency:${id}`], affectedRadiusMetres: 100, ...overrides }),
+      changedFields: ['status'], reason: 'test-created', policyVersion: 'live-publication-v1',
+      riskPolicyVersion: 'live-risk-v1', at: nowIso,
+    });
+  }
+  const result = await store.listPublicRouteIncidents({
+    routePoints: [
+      { latitude: 52.79207, longitude: -1.23 }, { latitude: 52.79207, longitude: -1.19 },
+    ],
+    limit: 2,
+    calculatedAt: nowIso,
+  });
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.incidents.map((item) => item.id), ['inc_flood_1', 'inc_near_start']);
+  assert.ok(result.incidents[0].routeImpact.entryAlongMetres < result.incidents[1].routeImpact.entryAlongMetres);
+  assert.equal(result.incidents.some((item) => item.id === 'inc_outside'), false);
+  assert.equal(result.incidents.some((item) => item.id === 'inc_expired_route'), false);
+  assert.equal('sourceKeys' in result.incidents[0], false);
+});
+
 test('source cursors, states, audit records, and the ephemeral disclosure are retained', async () => {
   const store = createStore();
   await store.setSourceCursor(sourceDefinition.id, { etag: '"abc"' });

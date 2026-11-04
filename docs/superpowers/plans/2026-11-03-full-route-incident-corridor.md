@@ -57,11 +57,11 @@
 - Produces: store `listPublicRouteIncidents({ routePoints, limit, calculatedAt })` with `incidents` and `truncated`; `/api/live-risk` accepts `routePoints` with `routeSamples` and returns `incidentImpacts` plus coverage metadata.
 - Consumes: Task 1 impact records; existing public incident and `incidentApproachEvidence` policy.
 
-- [ ] Add failing store tests proving whole-corridor matching, ordering, expiry filtering, affected-radius exclusion and explicit truncation.
-- [ ] Add failing API tests for 2-5,000 points, body bounds, between-sample incidents, public-only fields and unchanged twelve-sample analysis.
-- [ ] Implement the bounded store query and public impact/evidence mapper, keeping sample-based numeric risk unchanged.
-- [ ] Run focused memory-store, risk-overlay and route tests; expect all to pass.
-- [ ] Commit the backend corridor contract.
+- [x] Add failing store tests proving whole-corridor matching, ordering, expiry filtering, affected-radius exclusion and explicit truncation.
+- [x] Add failing API tests for 2-5,000 points, body bounds, between-sample incidents, public-only fields and unchanged twelve-sample analysis.
+- [x] Implement the bounded store query and public impact/evidence mapper, keeping sample-based numeric risk unchanged.
+- [x] Run focused memory-store, risk-overlay and route tests; expect all to pass.
+- [x] Commit the backend corridor contract.
 
 ### Task 3: Foreground And Background Corridor Alerts
 

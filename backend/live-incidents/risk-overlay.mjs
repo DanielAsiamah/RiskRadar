@@ -72,7 +72,7 @@ function scoreCapImpact(maxScoreDelta, contextScore) {
   return availableScore === 0 ? 0 : Math.min(1, maxScoreDelta / availableScore);
 }
 
-function incidentApproachEvidence(incident, calculatedAtMs) {
+export function incidentApproachEvidence(incident, calculatedAtMs) {
   const observedAt = Date.parse(incident.lastObservedAt);
   const expiresAt = Date.parse(incident.expiresAt);
   if (incident.publicationState !== 'published' || !['Official', 'Corroborated'].includes(incident.verificationLevel)

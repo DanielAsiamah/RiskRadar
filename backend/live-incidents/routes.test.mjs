@@ -80,12 +80,27 @@ test('invalid or ambiguous risk requests are rejected before any analysis starts
     { postcode: 'BR1 5NN', latitude: 51.5, longitude: -0.1 },
     { routeSamples: [{ id: 'a', latitude: 51.5, longitude: -0.1 }, { id: 'b', latitude: 999, longitude: 0 }] },
     { routeSamples: [{ id: 'same', latitude: 51.5, longitude: -0.1 }, { id: 'same', latitude: 51.6, longitude: -0.1 }] },
+    { routeSamples: [{ id: 'a', latitude: 51.5, longitude: -0.1 }], routePoints: [{ latitude: 51.5, longitude: -0.1 }] },
+    { routeSamples: [{ id: 'a', latitude: 51.5, longitude: -0.1 }], routePoints: Array.from({ length: 5001 }, () => ({ latitude: 51.5, longitude: -0.1 })) },
   ]) {
     const response = createResponse();
     await routes.handle(createRequest({ method: 'POST', body }), response, new URL('http://localhost/api/live-risk'));
     assert.equal(response.statusCode, 400, JSON.stringify(body));
     assert.equal(JSON.parse(response.body).code, 'LIVE_REQUEST_INVALID');
   }
+  assert.equal(calls, 0);
+});
+
+test('oversized live-risk request bodies are rejected before analysis', async () => {
+  let calls = 0;
+  const analyze = async () => { calls += 1; return pointAnalysis; };
+  const routes = createLiveIncidentRouteHandler(dependencies({ analyzeRoutePoint: analyze }));
+  const response = createResponse();
+  await routes.handle(createRequest({ method: 'POST', body: {
+    routeSamples: [{ id: 'a', latitude: 51.5, longitude: -0.1 }], padding: 'x'.repeat(500_001),
+  } }), response, new URL('http://localhost/api/live-risk'));
+  assert.equal(response.statusCode, 400);
+  assert.equal(JSON.parse(response.body).code, 'LIVE_REQUEST_INVALID');
   assert.equal(calls, 0);
 });
 
@@ -234,12 +249,88 @@ test('route refresh queries every sample and deduplicates overlapping incident r
   assert.equal('evidence' in payload.incidents[0], false);
 });
 
+test('full route geometry returns a between-sample incident without changing sample scores', async () => {
+  const deps = dependencies();
+  const corridorIncident = {
+    id: 'between-samples', fingerprint: 'flood|between', category: 'flood', subcategory: 'flood-warning',
+    severity: 4, confidence: 1, affectedRadiusMetres: 100, publicationState: 'published',
+    verificationLevel: 'Official', status: 'active', currentVersion: 3,
+    firstObservedAt: '2026-08-27T17:00:00.000Z', lastObservedAt: '2026-08-27T18:00:00.000Z',
+    expiresAt: '2026-08-27T20:00:00.000Z', sourceUpdatedAt: '2026-08-27T18:00:00.000Z',
+    geometry: { type: 'Point', coordinates: [-0.11, 51.5] }, centroid: { latitude: 51.5, longitude: -0.11 },
+    title: 'Flooding between samples', summary: 'Official flood warning affects the route.',
+    provider: 'environment-agency', locationLabel: 'Midway Road', locationPrecision: 'road-segment',
+    sourceUrl: 'https://environment.data.gov.uk/flood-monitoring/id/floods/midway',
+    riskConstraints: { maxScoreDelta: null, canTriggerMajorAlert: true, canTriggerRouteAvoidance: true },
+    rawPayload: { secret: true }, evidence: [{ private: true }],
+  };
+  deps.store.listPublicRouteIncidents = async () => ({ truncated: false, incidents: [{
+    ...corridorIncident,
+    routeImpact: { distanceToRouteMetres: 0, entryAlongMetres: 590, closestAlongMetres: 690, exitAlongMetres: 790, routeLengthMetres: 1384 },
+  }] });
+  const routes = createLiveIncidentRouteHandler(deps);
+  const response = createResponse();
+  await routes.handle(createRequest({ method: 'POST', body: {
+    routeSamples: [
+      { id: 'start', latitude: 51.5, longitude: -0.12 }, { id: 'end', latitude: 51.5, longitude: -0.10 },
+    ],
+    routePoints: [
+      { latitude: 51.5, longitude: -0.12 }, { latitude: 51.5, longitude: -0.10 },
+    ],
+  } }), response, new URL('http://localhost/api/live-risk'));
+  assert.equal(response.statusCode, 200, response.body);
+  const payload = JSON.parse(response.body);
+  assert.equal(payload.coverage.mode, 'full-route');
+  assert.equal(payload.coverage.truncated, false);
+  assert.deepEqual(payload.incidents.map((item) => item.id), ['between-samples']);
+  assert.equal(payload.live.samples[0].liveScore, 36);
+  assert.equal(payload.live.samples[1].liveScore, 36);
+  assert.deepEqual(payload.live.samples.flatMap((sample) => sample.contributors), []);
+  assert.deepEqual(payload.incidentImpacts, [{
+    incidentId: 'between-samples', distanceToRouteMetres: 0, entryAlongMetres: 590,
+    closestAlongMetres: 690, exitAlongMetres: 790, routeLengthMetres: 1384,
+    incidentAlert: {
+      incidentId: 'between-samples', version: 3, provider: 'environment-agency',
+      title: 'Flooding between samples', locationLabel: 'Midway Road', severity: 4,
+      verificationLabel: 'Official', observedAt: '2026-08-27T18:00:00.000Z',
+      expiresAt: '2026-08-27T20:00:00.000Z',
+      sourceUrl: 'https://environment.data.gov.uk/flood-monitoring/id/floods/midway',
+    },
+  }]);
+  assert.equal(response.body.includes('rawPayload'), false);
+  assert.equal(response.body.includes('private'), false);
+});
+
+test('accepts five thousand route points without increasing historical analysis calls', async () => {
+  let analyzed = 0;
+  let receivedPoints = 0;
+  const deps = dependencies({ analyzeRoutePoint: async () => { analyzed += 1; return pointAnalysis; } });
+  deps.store.listPublicRouteIncidents = async ({ routePoints }) => {
+    receivedPoints = routePoints.length;
+    return { incidents: [], truncated: false };
+  };
+  const routes = createLiveIncidentRouteHandler(deps);
+  const response = createResponse();
+  await routes.handle(createRequest({ method: 'POST', body: {
+    routeSamples: [
+      { id: 'start', latitude: 51.5, longitude: -0.12 }, { id: 'end', latitude: 51.5, longitude: -0.10 },
+    ],
+    routePoints: Array.from({ length: 5000 }, (_, index) => ({
+      latitude: 51.5, longitude: -0.12 + index / 1_000_000,
+    })),
+  } }), response, new URL('http://localhost/api/live-risk'));
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(receivedPoints, 5000);
+  assert.equal(analyzed, 2);
+});
+
 function dependencies(overrides = {}) {
   return {
     store: {
       describeDurability: () => ({ driver: 'memory', durability: 'ephemeral', persistent: false, disclosure: 'Cleared on restart.' }),
       listSourceStates: async () => [{ sourceId: 'environment-agency-floods-england', state: 'healthy' }],
       listPublicIncidents: async () => [], getIncident: async () => null,
+      listPublicRouteIncidents: async () => ({ incidents: [], truncated: false }),
       listPublicVersions: async () => [], listPublicEvidence: async () => [],
     },
     ingestionService: { run: async () => ({ status: 'success', sourceId: 'environment-agency-floods-england' }) },
