@@ -1,4 +1,4 @@
-import type { RouteBackgroundState } from './background.ts';
+import { ROUTE_BACKGROUND_ALERT_KEY_LIMIT, type RouteBackgroundState } from './background.ts';
 import type { RouteGuardScan } from '../api/route-guard.ts';
 import { readRouteLiveData } from './live-data.ts';
 import { safeIncidentSourceUrl } from './incident-alerts.ts';
@@ -43,7 +43,8 @@ export function parseRouteBackgroundState(raw: string | null): RouteBackgroundSt
     const reading = (value: unknown, level: unknown) => level === 'unknown' ? value === null : score(value) && risk(level);
     if (!value || typeof value.sessionId !== 'string' || !value.sessionId || typeof value.enabled !== 'boolean'
       || !Number.isFinite(value.expiresAt) || !Number.isFinite(value.lastRefreshAt)
-      || !Array.isArray(value.alertedKeys) || value.alertedKeys.length > 100 || !value.alertedKeys.every((key: unknown) => typeof key === 'string')
+      || !Array.isArray(value.alertedKeys) || value.alertedKeys.length > ROUTE_BACKGROUND_ALERT_KEY_LIMIT
+      || !value.alertedKeys.every((key: unknown) => typeof key === 'string')
       || route?.provider !== 'free-osm' || typeof route.start !== 'string' || typeof route.destination !== 'string'
       || !Array.isArray(route.routePoints) || route.routePoints.length < 2 || route.routePoints.length > 5000 || !route.routePoints.every(point)
       || !Array.isArray(route.sampledRiskScores) || route.sampledRiskScores.length < 1 || route.sampledRiskScores.length > 12

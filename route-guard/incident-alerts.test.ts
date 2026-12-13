@@ -122,3 +122,18 @@ test('incident warnings respect passed sections, bends, paused tracking and unre
   passed.incidentContext.currentLocation = { latitude: 51.5, longitude: -0.091 };
   assert.equal(evaluateRouteApproachAlert(passed), null);
 });
+
+test('a passed encounter does not hide a later affected section for the same incident', () => {
+  const candidate = input();
+  candidate.incidentContext.impacts = [{
+    ...impacts[0],
+    entryAlongMetres: 100,
+    closestAlongMetres: 150,
+    exitAlongMetres: 200,
+    sections: [
+      { entryAlongMetres: 100, closestAlongMetres: 150, exitAlongMetres: 200 },
+      { entryAlongMetres: 500, closestAlongMetres: 550, exitAlongMetres: 600 },
+    ],
+  }];
+  assert.equal(evaluateRouteApproachAlert(candidate)?.incidentId, 'flood-1');
+});

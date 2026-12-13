@@ -3,7 +3,8 @@ import {
   toPublicIncident,
   toPublicVersion,
 } from './contracts.mjs';
-import { distanceToGeometryMetres, impactOfGeometryOnRoute } from './geometry.mjs';
+import { createRouteGeometryBudget, distanceToGeometryMetres, impactOfGeometryOnRoute,
+  RouteGeometryBudgetExceededError } from './geometry.mjs';
 
 const EPHEMERAL_DISCLOSURE = Object.freeze({
   driver: 'memory',
@@ -11,6 +12,7 @@ const EPHEMERAL_DISCLOSURE = Object.freeze({
   persistent: false,
   disclosure: 'Live incident history is stored in memory for local development and is cleared when the backend restarts.',
 });
+const MAX_ROUTE_STORE_CANDIDATES = 500;
 
 function clone(value) {
   return structuredClone(value);
@@ -248,19 +250,34 @@ export function createMemoryLiveIncidentStore({ sourceDefinitions = [], now = ()
     async listPublicRouteIncidents({ routePoints, limit, calculatedAt }) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new RangeError('limit must be an integer from 1 to 100');
       assertTimestamp(calculatedAt, 'calculatedAt');
-      const matching = [...incidents.values()]
+      const active = [...incidents.values()]
         .filter((incident) => publicStatus(incident) && Date.parse(incident.expiresAt) > Date.parse(calculatedAt))
-        .map((incident) => ({ incident, routeImpact: impactOfGeometryOnRoute(
-          routePoints, incident.geometry, incident.affectedRadiusMetres,
-        ) }))
-        .filter(({ routeImpact }) => routeImpact !== null)
-        .sort((left, right) => left.routeImpact.entryAlongMetres - right.routeImpact.entryAlongMetres
+        .sort((left, right) => right.severity - left.severity
+          || Date.parse(right.sourceUpdatedAt) - Date.parse(left.sourceUpdatedAt)
+          || left.id.localeCompare(right.id));
+      let truncated = active.length > MAX_ROUTE_STORE_CANDIDATES;
+      const budget = createRouteGeometryBudget();
+      const matching = [];
+      for (const incident of active.slice(0, MAX_ROUTE_STORE_CANDIDATES)) {
+        let routeImpact;
+        try {
+          routeImpact = impactOfGeometryOnRoute(
+            routePoints, incident.geometry, incident.affectedRadiusMetres, { budget },
+          );
+        } catch (error) {
+          if (!(error instanceof RouteGeometryBudgetExceededError)) throw error;
+          truncated = true;
+          break;
+        }
+        if (routeImpact) matching.push({ incident, routeImpact });
+      }
+      matching.sort((left, right) => left.routeImpact.entryAlongMetres - right.routeImpact.entryAlongMetres
           || right.incident.severity - left.incident.severity
           || left.routeImpact.distanceToRouteMetres - right.routeImpact.distanceToRouteMetres
           || Date.parse(right.incident.sourceUpdatedAt) - Date.parse(left.incident.sourceUpdatedAt)
           || left.incident.id.localeCompare(right.incident.id));
       return {
-        truncated: matching.length > limit,
+        truncated: truncated || matching.length > limit || matching.some(({ routeImpact }) => routeImpact.sectionsTruncated),
         incidents: matching.slice(0, limit).map(({ incident, routeImpact }) => ({
           ...clone(toPublicIncident(incident)), routeImpact: clone(routeImpact),
         })),

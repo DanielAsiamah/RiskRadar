@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { processRouteBackgroundUpdate, type RouteBackgroundState } from './background.ts';
+import { processRouteBackgroundUpdate, ROUTE_BACKGROUND_ALERT_KEY_LIMIT, type RouteBackgroundState } from './background.ts';
 import type { RouteGuardScan } from '../api/route-guard.ts';
 
 const now = Date.parse('2026-09-12T12:00:00Z');
@@ -37,6 +37,16 @@ test('background movement emits a route alert once and records its location', as
   assert.deepEqual(h.sent, ['Approaching High Street']);
   assert.deepEqual(h.read()?.lastLocation, location);
   assert.equal(h.read()?.lastAlert?.notificationSent, true);
+});
+
+test('a new alert rolls the bounded deduplication history without stopping monitoring', async () => {
+  const initial = state();
+  initial.alertedKeys = Array.from({ length: ROUTE_BACKGROUND_ALERT_KEY_LIMIT }, (_, index) => `old-${index}`);
+  const h = harness(initial);
+  assert.equal(await processRouteBackgroundUpdate([location], h.dependencies), 'alerted');
+  assert.equal(h.read()?.alertedKeys.length, ROUTE_BACKGROUND_ALERT_KEY_LIMIT);
+  assert.equal(h.read()?.alertedKeys[0], 'old-1');
+  assert.equal(h.read()?.enabled, true);
 });
 
 test('ignores disabled, expired and generated journeys', async () => {

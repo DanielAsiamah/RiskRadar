@@ -230,6 +230,32 @@ test('public route queries match the whole corridor, order impacts, and disclose
   assert.equal('sourceKeys' in result.incidents[0], false);
 });
 
+test('public route queries share one bounded geometry budget across active incidents', async () => {
+  const store = createStore();
+  const polygon = { type: 'Polygon', coordinates: [[
+    [-1.24, 52.78], [-1.18, 52.78], [-1.18, 52.80], [-1.24, 52.80], [-1.24, 52.78],
+  ]] };
+  for (let index = 0; index < 16; index += 1) {
+    const id = `inc_budget_${index}`;
+    await store.applyIncidentMutation({
+      observationId: `${id}_observation`, sourceKey: `environment-agency:${id}`, expectedVersion: 0,
+      incident: incident({ id, sourceKeys: [`environment-agency:${id}`], geometry: polygon,
+        centroid: { latitude: 52.79, longitude: -1.21 }, affectedRadiusMetres: 100 }),
+      changedFields: ['status'], reason: 'test-created', policyVersion: 'live-publication-v1',
+      riskPolicyVersion: 'live-risk-v1', at: nowIso,
+    });
+  }
+  const result = await store.listPublicRouteIncidents({
+    routePoints: Array.from({ length: 5000 }, (_, index) => ({
+      latitude: 52.79207, longitude: -1.23 + index / 125_000,
+    })),
+    limit: 100,
+    calculatedAt: nowIso,
+  });
+  assert.equal(result.truncated, true);
+  assert.ok(result.incidents.length > 0 && result.incidents.length < 16);
+});
+
 test('source cursors, states, audit records, and the ephemeral disclosure are retained', async () => {
   const store = createStore();
   await store.setSourceCursor(sourceDefinition.id, { etag: '"abc"' });

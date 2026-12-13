@@ -67,6 +67,12 @@ test('refresh rejects malformed route impact intervals', () => {
     exitAlongMetres: 600, routeLengthMetres: 1000, distanceToRouteMetres: 0 }], [{
     incidentId: 'x', entryAlongMetres: 1, closestAlongMetres: 2, exitAlongMetres: 1001,
     routeLengthMetres: 1000, distanceToRouteMetres: 0,
+  }], [{
+    incidentId: 'x', entryAlongMetres: 100, closestAlongMetres: 150, exitAlongMetres: 200,
+    routeLengthMetres: 1000, distanceToRouteMetres: 0, sections: [
+      { entryAlongMetres: 100, closestAlongMetres: 150, exitAlongMetres: 300 },
+      { entryAlongMetres: 250, closestAlongMetres: 350, exitAlongMetres: 400 },
+    ],
   }]]) assert.throws(() => applyRouteLiveRefresh(samples, { ...base, incidentImpacts } as RouteLiveRefresh));
   assert.throws(() => applyRouteLiveRefresh(samples, { ...response, incidentImpacts: null }));
 });

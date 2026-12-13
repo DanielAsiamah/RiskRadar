@@ -284,7 +284,33 @@ export function distanceToGeometryMetres(pointValue, geometryValue) {
 }
 
 const MAX_ROUTE_POINTS = 5_000;
-const MAX_ROUTE_GEOMETRY_COMPARISONS = 1_000_000;
+const MAX_ROUTE_GEOMETRY_WORK_UNITS = 1_000_000;
+const MAX_ROUTE_IMPACT_SECTIONS = 100;
+const ROUTE_BUDGET_MARKER = Symbol('route-geometry-budget');
+
+export class RouteGeometryBudgetExceededError extends RangeError {}
+
+export function createRouteGeometryBudget(maxWorkUnits = MAX_ROUTE_GEOMETRY_WORK_UNITS) {
+  if (!Number.isInteger(maxWorkUnits) || maxWorkUnits < 1 || maxWorkUnits > MAX_ROUTE_GEOMETRY_WORK_UNITS) {
+    throw new RangeError(`maxWorkUnits must be an integer from 1 to ${MAX_ROUTE_GEOMETRY_WORK_UNITS.toLocaleString('en-GB')}`);
+  }
+  return { [ROUTE_BUDGET_MARKER]: true, maxWorkUnits, remaining: maxWorkUnits };
+}
+
+function consumeRouteGeometryWork(budget, units) {
+  if (!budget?.[ROUTE_BUDGET_MARKER] || !Number.isInteger(budget.maxWorkUnits)
+    || !Number.isInteger(budget.remaining) || budget.remaining < 0 || budget.remaining > budget.maxWorkUnits) {
+    throw new TypeError('route geometry budget is invalid');
+  }
+  if (!Number.isInteger(units) || units < 0) throw new TypeError('route geometry work units must be a non-negative integer');
+  if (units > budget.remaining) {
+    budget.remaining = 0;
+    throw new RouteGeometryBudgetExceededError(
+      `route incident scan cannot require more than ${budget.maxWorkUnits.toLocaleString('en-GB')} work units`,
+    );
+  }
+  budget.remaining -= units;
+}
 
 function normalizeRoute(routePoints) {
   if (!Array.isArray(routePoints) || routePoints.length < 2) {
@@ -361,6 +387,107 @@ function closestRouteToGeometrySegment(routeStart, routeEnd, geometryStart, geom
   return candidates.sort((left, right) => left.distance - right.distance || left.routeT - right.routeT)[0];
 }
 
+function quadraticRanges(distanceSquaredAt, radiusSquared, from = 0, to = 1) {
+  if (to < from) return [];
+  if (Math.abs(to - from) < 1e-12) {
+    return distanceSquaredAt(from) <= radiusSquared ? [[from, to]] : [];
+  }
+  const midpoint = (from + to) / 2;
+  const f0 = distanceSquaredAt(from) - radiusSquared;
+  const fHalf = distanceSquaredAt(midpoint) - radiusSquared;
+  const f1 = distanceSquaredAt(to) - radiusSquared;
+  const a = 2 * (f1 + f0 - 2 * fHalf);
+  const b = f1 - f0 - a;
+  const c = f0;
+  const roots = [];
+  if (Math.abs(a) < 1e-9) {
+    if (Math.abs(b) >= 1e-9) roots.push(-c / b);
+  } else {
+    const discriminant = b ** 2 - 4 * a * c;
+    if (discriminant >= 0) {
+      const root = Math.sqrt(discriminant);
+      roots.push((-b - root) / (2 * a), (-b + root) / (2 * a));
+    }
+  }
+  const points = [0, 1, ...roots.filter((value) => value > 0 && value < 1)]
+    .sort((left, right) => left - right);
+  const ranges = [];
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const left = points[index];
+    const right = points[index + 1];
+    if (distanceSquaredAt(from + ((left + right) / 2) * (to - from)) <= radiusSquared + 1e-6) {
+      ranges.push([from + left * (to - from), from + right * (to - from)]);
+    }
+  }
+  for (const root of roots.filter((value) => value >= 0 && value <= 1)) {
+    const routeT = from + root * (to - from);
+    if (distanceSquaredAt(routeT) <= radiusSquared + 1e-6
+      && !ranges.some(([left, right]) => routeT >= left - 1e-9 && routeT <= right + 1e-9)) {
+      ranges.push([routeT, routeT]);
+    }
+  }
+  return ranges;
+}
+
+function affectedRangesForPoint(routeStart, routeEnd, coordinate, radiusMetres) {
+  const referenceLatitude = toRadians((routeStart[1] + routeEnd[1] + coordinate[1]) / 3);
+  const origin = routeStart;
+  const end = projectedCoordinate(routeEnd, origin, referenceLatitude);
+  const point = projectedCoordinate(coordinate, origin, referenceLatitude);
+  return quadraticRanges((t) => (end.x * t - point.x) ** 2 + (end.y * t - point.y) ** 2, radiusMetres ** 2);
+}
+
+function affectedRangesForSegments(routeStart, routeEnd, geometryStart, geometryEnd, radiusMetres) {
+  const referenceLatitude = toRadians((routeStart[1] + routeEnd[1] + geometryStart[1] + geometryEnd[1]) / 4);
+  const origin = routeStart;
+  const routeEndPoint = projectedCoordinate(routeEnd, origin, referenceLatitude);
+  const geometryStartPoint = projectedCoordinate(geometryStart, origin, referenceLatitude);
+  const geometryEndPoint = projectedCoordinate(geometryEnd, origin, referenceLatitude);
+  const geometryDelta = {
+    x: geometryEndPoint.x - geometryStartPoint.x,
+    y: geometryEndPoint.y - geometryStartPoint.y,
+  };
+  const geometryLengthSquared = geometryDelta.x ** 2 + geometryDelta.y ** 2;
+  if (geometryLengthSquared === 0) {
+    return affectedRangesForPoint(routeStart, routeEnd, geometryStart, radiusMetres);
+  }
+  const projectionAt = (t) => ((routeEndPoint.x * t - geometryStartPoint.x) * geometryDelta.x
+    + (routeEndPoint.y * t - geometryStartPoint.y) * geometryDelta.y) / geometryLengthSquared;
+  const projectionStart = projectionAt(0);
+  const projectionDelta = projectionAt(1) - projectionStart;
+  const breakpoints = [0, 1];
+  if (Math.abs(projectionDelta) > 1e-12) {
+    for (const boundary of [0, 1]) {
+      const routeT = (boundary - projectionStart) / projectionDelta;
+      if (routeT > 0 && routeT < 1) breakpoints.push(routeT);
+    }
+  }
+  breakpoints.sort((left, right) => left - right);
+  const distanceSquaredAt = (t) => {
+    const x = routeEndPoint.x * t;
+    const y = routeEndPoint.y * t;
+    const projection = Math.max(0, Math.min(1, projectionAt(t)));
+    const nearestX = geometryStartPoint.x + projection * geometryDelta.x;
+    const nearestY = geometryStartPoint.y + projection * geometryDelta.y;
+    return (x - nearestX) ** 2 + (y - nearestY) ** 2;
+  };
+  return breakpoints.slice(0, -1).flatMap((from, index) => quadraticRanges(
+    distanceSquaredAt, radiusMetres ** 2, from, breakpoints[index + 1],
+  ));
+}
+
+function mergeAffectedRanges(ranges) {
+  const sorted = ranges.filter(([from, to]) => Number.isFinite(from) && Number.isFinite(to) && to >= from)
+    .sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  const merged = [];
+  for (const range of sorted) {
+    const previous = merged.at(-1);
+    if (previous && range[0] <= previous[1] + 0.01) previous[1] = Math.max(previous[1], range[1]);
+    else merged.push([...range]);
+  }
+  return merged;
+}
+
 function geometrySegments(geometry) {
   if (geometry.type === 'LineString') return [geometry.coordinates];
   if (geometry.type === 'Polygon') return geometry.coordinates;
@@ -383,51 +510,51 @@ function routeCoordinateAt(start, end, t) {
   };
 }
 
-export function impactOfGeometryOnRoute(routePointsValue, geometryValue, affectedRadiusMetres) {
+export function impactOfGeometryOnRoute(routePointsValue, geometryValue, affectedRadiusMetres, options = {}) {
   if (typeof affectedRadiusMetres !== 'number' || !Number.isFinite(affectedRadiusMetres)
     || affectedRadiusMetres <= 0 || affectedRadiusMetres > 100_000) {
     throw new RangeError('affectedRadiusMetres must be a finite positive number no greater than 100,000');
   }
   const route = normalizeRoute(routePointsValue);
   const geometry = normalizeGeoJsonGeometry(geometryValue);
+  const budget = options.budget ?? createRouteGeometryBudget();
+  if (!budget?.[ROUTE_BUDGET_MARKER]) throw new TypeError('options.budget must be a route geometry budget');
   const routeCoordinates = route.map((point) => [point.longitude, point.latitude]);
   const segmentLengths = route.slice(0, -1).map((point, index) => haversineDistanceMetres(point, route[index + 1]));
   const cumulative = [0];
   for (const length of segmentLengths) cumulative.push(cumulative.at(-1) + length);
   const lines = geometrySegments(geometry);
-  const geometrySegmentCount = lines.reduce((sum, line) => sum + Math.max(0, line.length - 1), 0);
-  const comparisons = (route.length - 1) * Math.max(1, geometrySegmentCount);
-  if (comparisons > MAX_ROUTE_GEOMETRY_COMPARISONS) {
-    throw new RangeError(`route and incident geometry cannot require more than ${MAX_ROUTE_GEOMETRY_COMPARISONS.toLocaleString('en-GB')} segment comparisons`);
-  }
+  const geometryCoordinatePairs = lines.reduce((sum, line) => sum + line.length, 0);
   let nearest = { distance: Number.POSITIVE_INFINITY, along: 0 };
-  let entry = Number.POSITIVE_INFINITY;
-  let exit = Number.NEGATIVE_INFINITY;
+  const affectedRanges = [];
+  const nearestProbes = [];
   for (let routeIndex = 0; routeIndex < route.length - 1; routeIndex += 1) {
     const start = routeCoordinates[routeIndex];
     const end = routeCoordinates[routeIndex + 1];
     const length = segmentLengths[routeIndex];
     const probes = [];
+    const ranges = [];
     if (geometry.type === 'Point') {
+      consumeRouteGeometryWork(budget, 1);
       probes.push(closestPointToRouteSegment(start, end, geometry.coordinates));
+      ranges.push(...affectedRangesForPoint(start, end, geometry.coordinates, affectedRadiusMetres));
     } else {
       for (const line of lines) {
         for (let geometryIndex = 0; geometryIndex < line.length - 1; geometryIndex += 1) {
+          consumeRouteGeometryWork(budget, 1);
           probes.push(closestRouteToGeometrySegment(start, end, line[geometryIndex], line[geometryIndex + 1]));
+          ranges.push(...affectedRangesForSegments(
+            start, end, line[geometryIndex], line[geometryIndex + 1], affectedRadiusMetres,
+          ));
         }
       }
     }
 
-    const ranges = [];
     for (const probe of probes) {
       const along = cumulative[routeIndex] + probe.routeT * length;
+      nearestProbes.push({ distance: probe.distance, along });
       if (probe.distance < nearest.distance || probe.distance === nearest.distance && along < nearest.along) {
         nearest = { distance: probe.distance, along };
-      }
-      if (probe.distance <= affectedRadiusMetres) {
-        const halfSpan = length === 0 ? 0 : Math.sqrt(Math.max(0,
-          affectedRadiusMetres ** 2 - probe.distance ** 2)) / length;
-        ranges.push([Math.max(0, probe.routeT - halfSpan), Math.min(1, probe.routeT + halfSpan)]);
       }
     }
 
@@ -437,22 +564,45 @@ export function impactOfGeometryOnRoute(routePointsValue, geometryValue, affecte
       for (let index = 0; index < breakpoints.length - 1; index += 1) {
         const from = breakpoints[index];
         const to = breakpoints[index + 1];
-        const midpoint = routeCoordinateAt(start, end, (from + to) / 2);
-        if (pointInsideGeometry(midpoint, geometry)) ranges.push([from, to]);
+        const midpointT = (from + to) / 2;
+        const midpoint = routeCoordinateAt(start, end, midpointT);
+        consumeRouteGeometryWork(budget, geometryCoordinatePairs * 2);
+        if (pointInsideGeometry(midpoint, geometry)) {
+          ranges.push([from, to]);
+          const along = cumulative[routeIndex] + midpointT * length;
+          if (nearest.distance > 0 || nearest.distance === 0 && along < nearest.along) {
+            nearest = { distance: 0, along };
+          }
+          nearestProbes.push({ distance: 0, along });
+        }
       }
     }
 
     for (const [from, to] of ranges) {
-      entry = Math.min(entry, cumulative[routeIndex] + from * length);
-      exit = Math.max(exit, cumulative[routeIndex] + to * length);
+      affectedRanges.push([cumulative[routeIndex] + from * length, cumulative[routeIndex] + to * length]);
     }
   }
-  if (!Number.isFinite(entry) || nearest.distance > affectedRadiusMetres) return null;
+  const mergedRanges = mergeAffectedRanges(affectedRanges);
+  if (!mergedRanges.length || nearest.distance > affectedRadiusMetres) return null;
+  const allSections = mergedRanges.map(([entry, exit]) => {
+    const sectionProbes = nearestProbes.filter((probe) => probe.along >= entry - 0.01 && probe.along <= exit + 0.01)
+      .sort((left, right) => left.distance - right.distance || left.along - right.along);
+    const closest = sectionProbes[0]?.along ?? (entry + exit) / 2;
+    return Object.freeze({
+      entryAlongMetres: Math.round(entry),
+      closestAlongMetres: Math.round(Math.max(entry, Math.min(exit, closest))),
+      exitAlongMetres: Math.round(exit),
+    });
+  });
+  const sections = allSections.slice(0, MAX_ROUTE_IMPACT_SECTIONS);
+  const firstSection = sections[0];
   return Object.freeze({
     distanceToRouteMetres: Math.round(nearest.distance),
-    entryAlongMetres: Math.round(entry),
-    closestAlongMetres: Math.round(nearest.along),
-    exitAlongMetres: Math.round(exit),
+    entryAlongMetres: firstSection.entryAlongMetres,
+    closestAlongMetres: firstSection.closestAlongMetres,
+    exitAlongMetres: firstSection.exitAlongMetres,
     routeLengthMetres: Math.round(cumulative.at(-1)),
+    sections: Object.freeze(sections),
+    sectionsTruncated: allSections.length > sections.length,
   });
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRouteBackgroundState, parseRouteBackgroundState, ROUTE_BACKGROUND_MAX_AGE_MS } from './background-storage.ts';
+import { ROUTE_BACKGROUND_ALERT_KEY_LIMIT } from './background.ts';
 import type { RouteGuardScan } from '../api/route-guard.ts';
 import { applyRouteLiveRefresh } from './refresh.ts';
 
@@ -60,7 +61,11 @@ test('restores validated corridor impacts and rejects malformed intervals', () =
   const impact = { incidentId: 'closure-1', distanceToRouteMetres: 0, entryAlongMetres: 100,
     closestAlongMetres: 150, exitAlongMetres: 200, routeLengthMetres: 1000 };
   const state = createRouteBackgroundState({ ...route, routeIncidentImpacts: [impact] }, 'impact-route', 1000);
-  assert.deepEqual(parseRouteBackgroundState(JSON.stringify(state))?.route.routeIncidentImpacts, [impact]);
+  assert.deepEqual(parseRouteBackgroundState(JSON.stringify(state))?.route.routeIncidentImpacts, [{
+    ...impact,
+    sections: [{ entryAlongMetres: 100, closestAlongMetres: 150, exitAlongMetres: 200 }],
+    sectionsTruncated: false,
+  }]);
   assert.equal(parseRouteBackgroundState(JSON.stringify({ ...state, route: { ...state.route,
     routeIncidentImpacts: [{ ...impact, entryAlongMetres: 201 }],
   } })), null);
@@ -118,9 +123,16 @@ test('rejects missing, corrupt, generated and unbounded route state', () => {
   for (const value of [
     null, '{', JSON.stringify({}), JSON.stringify({ ...state, route: { ...route, provider: 'mock' } }),
     JSON.stringify({ ...state, route: { ...route, routePoints: [] } }),
-    JSON.stringify({ ...state, alertedKeys: Array(101).fill('repeat') }),
+    JSON.stringify({ ...state, alertedKeys: Array(ROUTE_BACKGROUND_ALERT_KEY_LIMIT + 1).fill('repeat') }),
     JSON.stringify({ ...state, lastAlert: { title: {} } }),
     JSON.stringify({ ...state, lastLocation: { latitude: 51, longitude: -1, timestamp: 1000, accuracyMetres: -1 } }),
     JSON.stringify({ ...state, route: { ...route, liveIncidentMarkers: [{ id: 'bad', latitude: 999 }] } }),
   ]) assert.equal(parseRouteBackgroundState(value), null);
+});
+
+test('accepts the bounded alert history without invalidating background monitoring', () => {
+  const state = createRouteBackgroundState(route, 'bounded-alerts', 1000);
+  const alertedKeys = Array.from({ length: ROUTE_BACKGROUND_ALERT_KEY_LIMIT }, (_, index) => `old-${index}`);
+  assert.equal(parseRouteBackgroundState(JSON.stringify({ ...state, alertedKeys }))?.alertedKeys.length,
+    ROUTE_BACKGROUND_ALERT_KEY_LIMIT);
 });

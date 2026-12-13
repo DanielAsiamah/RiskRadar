@@ -41,6 +41,12 @@ export interface RouteIncidentImpact {
   closestAlongMetres: number;
   exitAlongMetres: number;
   routeLengthMetres: number;
+  sections?: Array<{
+    entryAlongMetres: number;
+    closestAlongMetres: number;
+    exitAlongMetres: number;
+  }>;
+  sectionsTruncated?: boolean;
   incidentAlert?: {
     incidentId: string;
     version: number;

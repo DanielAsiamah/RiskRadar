@@ -46,10 +46,28 @@ export function readRouteIncidentImpacts(value: unknown): RouteIncidentImpact[] 
       || !finite(item.closestAlongMetres) || item.closestAlongMetres < item.entryAlongMetres
       || !finite(item.exitAlongMetres) || item.exitAlongMetres < item.closestAlongMetres
       || !finite(item.routeLengthMetres) || item.routeLengthMetres < item.exitAlongMetres) return null;
+    const rawSections = item.sections ?? [{
+      entryAlongMetres: item.entryAlongMetres,
+      closestAlongMetres: item.closestAlongMetres,
+      exitAlongMetres: item.exitAlongMetres,
+    }];
+    if (!Array.isArray(rawSections) || rawSections.length < 1 || rawSections.length > 100
+      || rawSections.some((section) => !section || typeof section !== 'object'
+        || !finite(section.entryAlongMetres) || section.entryAlongMetres < 0
+        || !finite(section.closestAlongMetres) || section.closestAlongMetres < section.entryAlongMetres
+        || !finite(section.exitAlongMetres) || section.exitAlongMetres < section.closestAlongMetres
+        || section.exitAlongMetres > item.routeLengthMetres)
+      || rawSections.some((section, index) => index > 0
+        && section.entryAlongMetres <= rawSections[index - 1].exitAlongMetres)
+      || rawSections[0].entryAlongMetres !== item.entryAlongMetres
+      || rawSections[0].closestAlongMetres !== item.closestAlongMetres
+      || rawSections[0].exitAlongMetres !== item.exitAlongMetres) return null;
+    if (item.sectionsTruncated !== undefined && typeof item.sectionsTruncated !== 'boolean') return null;
     if (item.incidentAlert !== undefined && (!item.incidentAlert || typeof item.incidentAlert !== 'object'
       || item.incidentAlert.incidentId !== item.incidentId)) return null;
     ids.add(item.incidentId);
-    impacts.push(item);
+    impacts.push({ ...item, sections: rawSections.map((section) => ({ ...section })),
+      sectionsTruncated: item.sectionsTruncated === true });
   }
   return impacts;
 }
@@ -112,7 +130,8 @@ export function applyRouteLiveRefresh(original: RouteGuardRiskSample[], response
   const routeIncidentImpacts = response.incidentImpacts === undefined ? [] : readRouteIncidentImpacts(response.incidentImpacts);
   if ((response.coverage !== undefined && !routeIncidentCoverage)
     || (response.incidentImpacts !== undefined && !routeIncidentImpacts)
-    || (routeIncidentCoverage?.mode === 'full-route' && !routeIncidentImpacts)) {
+    || (routeIncidentCoverage?.mode === 'full-route' && !routeIncidentImpacts)
+    || (routeIncidentImpacts?.some((impact) => impact.sectionsTruncated) && !routeIncidentCoverage?.truncated)) {
     throw new Error('Live route update contained invalid corridor coverage.');
   }
   const sourceStatus = describeRouteLiveData(liveData, Date.parse(response.live.calculatedAt));

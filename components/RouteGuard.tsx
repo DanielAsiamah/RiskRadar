@@ -817,7 +817,7 @@ function RouteJourneyAlerts({ result, liveResult, currentLocation, progress, tra
       {liveResult.routeIncidentCoverage?.mode === 'full-route' ? (
         <Text style={tw`text-[11px] font-bold mt-2 ${liveResult.routeIncidentCoverage.truncated ? 'text-amber-700' : 'text-emerald-700'}`}>
           {liveResult.routeIncidentCoverage.truncated
-            ? `Live incident scan reached its ${liveResult.routeIncidentCoverage.candidateLimit}-incident limit; coverage may be incomplete.`
+            ? `Live incident scan reached a processing or ${liveResult.routeIncidentCoverage.candidateLimit}-result limit; coverage may be incomplete.`
             : 'Full route incident scan active.'}
         </Text>
       ) : null}

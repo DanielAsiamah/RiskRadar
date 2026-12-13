@@ -266,7 +266,10 @@ test('full route geometry returns a between-sample incident without changing sam
   };
   deps.store.listPublicRouteIncidents = async () => ({ truncated: false, incidents: [{
     ...corridorIncident,
-    routeImpact: { distanceToRouteMetres: 0, entryAlongMetres: 590, closestAlongMetres: 690, exitAlongMetres: 790, routeLengthMetres: 1384 },
+    routeImpact: { distanceToRouteMetres: 0, entryAlongMetres: 590, closestAlongMetres: 690,
+      exitAlongMetres: 790, routeLengthMetres: 1384, sections: [{
+        entryAlongMetres: 590, closestAlongMetres: 690, exitAlongMetres: 790,
+      }], sectionsTruncated: false },
   }] });
   const routes = createLiveIncidentRouteHandler(deps);
   const response = createResponse();
@@ -289,6 +292,8 @@ test('full route geometry returns a between-sample incident without changing sam
   assert.deepEqual(payload.incidentImpacts, [{
     incidentId: 'between-samples', distanceToRouteMetres: 0, entryAlongMetres: 590,
     closestAlongMetres: 690, exitAlongMetres: 790, routeLengthMetres: 1384,
+    sections: [{ entryAlongMetres: 590, closestAlongMetres: 690, exitAlongMetres: 790 }],
+    sectionsTruncated: false,
     incidentAlert: {
       incidentId: 'between-samples', version: 3, provider: 'environment-agency',
       title: 'Flooding between samples', locationLabel: 'Midway Road', severity: 4,
@@ -307,7 +312,7 @@ test('accepts five thousand route points without increasing historical analysis 
   const deps = dependencies({ analyzeRoutePoint: async () => { analyzed += 1; return pointAnalysis; } });
   deps.store.listPublicRouteIncidents = async ({ routePoints }) => {
     receivedPoints = routePoints.length;
-    return { incidents: [], truncated: false };
+    return { incidents: [], truncated: true };
   };
   const routes = createLiveIncidentRouteHandler(deps);
   const response = createResponse();
@@ -322,6 +327,7 @@ test('accepts five thousand route points without increasing historical analysis 
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(receivedPoints, 5000);
   assert.equal(analyzed, 2);
+  assert.equal(JSON.parse(response.body).coverage.truncated, true);
 });
 
 function dependencies(overrides = {}) {

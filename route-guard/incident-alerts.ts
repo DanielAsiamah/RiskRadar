@@ -76,9 +76,17 @@ export function evaluateIncidentApproach(context: RouteIncidentContext, now: num
         || !Number.isFinite(impact.entryAlongMetres) || impact.entryAlongMetres < 0
         || !Number.isFinite(impact.closestAlongMetres) || impact.closestAlongMetres < impact.entryAlongMetres
         || !Number.isFinite(impact.exitAlongMetres) || impact.exitAlongMetres < impact.closestAlongMetres
-        || !Number.isFinite(impact.routeLengthMetres) || impact.routeLengthMetres < impact.exitAlongMetres
-        || position.alongMetres > impact.exitAlongMetres) continue;
-      consider(impact.incidentAlert, impact.incidentId, Math.max(0, impact.entryAlongMetres - position.alongMetres));
+        || !Number.isFinite(impact.routeLengthMetres) || impact.routeLengthMetres < impact.exitAlongMetres) continue;
+      const sections = impact.sections ?? [{ entryAlongMetres: impact.entryAlongMetres,
+        closestAlongMetres: impact.closestAlongMetres, exitAlongMetres: impact.exitAlongMetres }];
+      if (!Array.isArray(sections) || sections.length < 1 || sections.length > 100) continue;
+      for (const section of sections) {
+        if (!section || !Number.isFinite(section.entryAlongMetres) || section.entryAlongMetres < 0
+          || !Number.isFinite(section.closestAlongMetres) || section.closestAlongMetres < section.entryAlongMetres
+          || !Number.isFinite(section.exitAlongMetres) || section.exitAlongMetres < section.closestAlongMetres
+          || section.exitAlongMetres > impact.routeLengthMetres || position.alongMetres > section.exitAlongMetres) continue;
+        consider(impact.incidentAlert, impact.incidentId, Math.max(0, section.entryAlongMetres - position.alongMetres));
+      }
     }
   } else {
     for (const sample of context.samples) {

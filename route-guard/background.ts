@@ -16,6 +16,8 @@ export interface RouteBackgroundState {
   warning: string | null;
 }
 
+export const ROUTE_BACKGROUND_ALERT_KEY_LIMIT = 500;
+
 export interface RouteBackgroundDependencies {
   load(): Promise<RouteBackgroundState | null>;
   save(state: RouteBackgroundState): Promise<void>;
@@ -83,7 +85,7 @@ export async function processRouteBackgroundUpdate(
     let delivered = false;
     try { delivered = await dependencies.notify(alert); } catch { /* The saved alert remains available in-app. */ }
     next = {
-      ...next, alertedKeys: [...initial.alertedKeys, alert.key],
+      ...next, alertedKeys: [...new Set([...initial.alertedKeys, alert.key])].slice(-ROUTE_BACKGROUND_ALERT_KEY_LIMIT),
       lastAlert: { ...alert, createdAt: dependencies.now(), notificationSent: delivered },
       warning: delivered ? null : 'Route alert recorded, but the device notification could not be delivered.',
     };
