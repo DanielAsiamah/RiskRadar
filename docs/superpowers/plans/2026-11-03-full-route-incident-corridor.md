@@ -101,4 +101,4 @@
 - [x] Run a real free-provider route in the browser and verify route rendering, live refresh, GPS loss/recovery, off-route/rejoin and stop on mobile and desktop.
 - [x] Run an isolated corridor fixture with an eligible incident between historical samples; verify one approach alert, no duplicate, behind-route suppression and escalation.
 - [x] Document exact coverage, limits and remaining physical-device/production gaps without claiming guaranteed safety.
-- [ ] Review, commit, push `Macbook`, and verify the remote SHA.
+- [x] Review, commit, push `Macbook`, and verify the remote SHA.
